@@ -91,7 +91,15 @@ internal static class WorkflowResultChecks
         });
         Assert(output.Contains("[執行失敗] | 耗時1分15秒"));
         Console.WriteLine("PASS: final timeline shows each execution's duration for successful, failed and repeated steps");
-        return 8;
+        output = Render(successful with
+        {
+            Steps = [Step("😀") with { Accepted = true }, Step("e\u0301") with { Accepted = true },
+                Step("中文") with { Accepted = true }]
+        });
+        Assert(output.Contains("01  😀    [通過]") && output.Contains("02  e\u0301     [通過]") &&
+            output.Contains("03  中文  [通過]"));
+        Console.WriteLine("PASS: result columns share the waiting line width rules for CJK, emoji and combining characters");
+        return 9;
     }
 
     /// <summary>

@@ -1,6 +1,3 @@
-using System.Globalization;
-using System.Text;
-
 namespace CodexClient.AppServer.Workflows.ConsoleUI;
 
 /// <summary>
@@ -142,9 +139,9 @@ internal static class ConsoleWorkflowOutput
                 return;
             }
             string displayedText = text.IndexOfAny(['\r', '\n', '\t']) < 0
-                ? FitProgressLine(text, Math.Max(0, start.Width - 1))
+                ? ConsoleTextFormatter.FitProgressLine(text, Math.Max(0, start.Width - 1))
                 : text;
-            int displayedWidth = displayedText.EnumerateRunes().Sum(GetColumnWidth);
+            int displayedWidth = ConsoleTextFormatter.GetDisplayWidth(displayedText);
             WriteColored(() => Console.Write(displayedText), color, ansiColor);
             if (text.IndexOfAny(['\r', '\n', '\t']) < 0 && TryGetCursor(out var end))
             {
@@ -160,67 +157,6 @@ internal static class ConsoleWorkflowOutput
                 Console.WriteLine();
             }
         }
-    }
-
-    /// <summary>
-    /// 依顯示欄寬縮短等待行的中段，保留開頭的步驟資訊與結尾的耗時，避免窄視窗每次刷新都換行。
-    /// </summary>
-    internal static string FitProgressLine(string text, int maxWidth)
-    {
-        if (maxWidth <= 0)
-        {
-            return string.Empty;
-        }
-        var characters = text.EnumerateRunes().ToArray();
-        if (characters.Sum(GetColumnWidth) <= maxWidth)
-        {
-            return text;
-        }
-        if (maxWidth <= 3)
-        {
-            return new string('.', maxWidth);
-        }
-
-        int leftBudget = (maxWidth - 3) / 2;
-        int rightBudget = maxWidth - 3 - leftBudget;
-        int left = 0;
-        int right = characters.Length;
-        int width = 0;
-        while (left < right && width + GetColumnWidth(characters[left]) <= leftBudget)
-        {
-            width += GetColumnWidth(characters[left++]);
-        }
-        width = 0;
-        while (right > left && width + GetColumnWidth(characters[right - 1]) <= rightBudget)
-        {
-            width += GetColumnWidth(characters[--right]);
-        }
-
-        var result = new StringBuilder();
-        for (int index = 0; index < left; index++)
-        {
-            result.Append(characters[index].ToString());
-        }
-        result.Append("...");
-        for (int index = right; index < characters.Length; index++)
-        {
-            result.Append(characters[index].ToString());
-        }
-        return result.ToString();
-    }
-
-    /// <summary>
-    /// 計算常見終端機中的中英文與 emoji 欄寬；合併字元及格式控制字元不另占欄位。
-    /// </summary>
-    private static int GetColumnWidth(Rune character)
-    {
-        if (Rune.GetUnicodeCategory(character) is UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark or UnicodeCategory.Format)
-        {
-            return 0;
-        }
-        return character.Value is >= 0x2E80 and <= 0xA4CF or >= 0xF900 and <= 0xFAFF or
-            >= 0xFF01 and <= 0xFF60 or >= 0xFFE0 and <= 0xFFE6 or >= 0x1F300 and <= 0x1FAFF or
-            >= 0x20000 and <= 0x3FFFD ? 2 : 1;
     }
 
     /// <summary>

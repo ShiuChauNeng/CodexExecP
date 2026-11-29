@@ -109,12 +109,6 @@ public sealed class ConsoleWorkflowProgressReporter : IProgress<AppServerWorkflo
     /// </summary>
     private static string FormatTiming(AppServerWorkflowProgress progress)
         => progress.StepDuration is { } duration
-            ? $"本次步驟耗時{FormatElapsed(duration)}，累計{FormatElapsed(progress.Elapsed)}"
-            : $"累計{FormatElapsed(progress.Elapsed)}";
-
-    /// <summary>
-    /// 以總分鐘與剩餘秒數顯示時間；超過一小時仍持續累計分鐘。
-    /// </summary>
-    private static string FormatElapsed(TimeSpan elapsed)
-        => $"{(long)elapsed.TotalMinutes}分{elapsed.Seconds}秒";
+            ? $"本次步驟耗時{ConsoleTextFormatter.FormatDuration(duration)}，累計{ConsoleTextFormatter.FormatDuration(progress.Elapsed)}"
+            : $"累計{ConsoleTextFormatter.FormatDuration(progress.Elapsed)}";
 }

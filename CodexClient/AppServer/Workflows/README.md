@@ -10,6 +10,7 @@
 | WorkflowStepInput | 單一步驟的問答次數、輸入逾時、需求決策確認與紀錄 |
 | WorkflowAcceptanceTracker | 本次 Run 各驗收步驟的累計次數與已知項目 ID |
 | WorkflowProgressScope | 步驟結果轉為進度、定期回報與輸出錯誤隔離 |
+| ConsoleTextFormatter | Console 共用欄寬、等待文字截短與分秒格式，不處理顏色、游標或流程判定 |
 
 公開的 Workflow、步驟設定與結果型別保留於 `CodexClient.AppServer.Workflows`。
 執行器、問答協調、Prompt 組合、驗收追蹤與時間管理位於 `Internal/`，namespace 為 `CodexClient.AppServer.Workflows.Internal`。

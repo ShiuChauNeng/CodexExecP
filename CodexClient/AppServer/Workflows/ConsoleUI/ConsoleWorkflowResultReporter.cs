@@ -1,5 +1,4 @@
 using CodexClient.Acceptance;
-using System.Text;
 
 namespace CodexClient.AppServer.Workflows.ConsoleUI;
 
@@ -25,24 +24,24 @@ public sealed class ConsoleWorkflowResultReporter
         }
 
         var statuses = result.Steps.Select(GetStatus).ToArray();
-        var durations = result.Steps.Select(step => FormatDuration(step.Duration)).ToArray();
-        int nameWidth = result.Steps.Select(step => GetDisplayWidth(step.Name)).DefaultIfEmpty(0).Max();
-        int statusWidth = statuses.Select(status => GetDisplayWidth(status.Text)).DefaultIfEmpty(0).Max();
-        int durationWidth = durations.Select(GetDisplayWidth).DefaultIfEmpty(0).Max();
+        var durations = result.Steps.Select(step => ConsoleTextFormatter.FormatDuration(step.Duration)).ToArray();
+        int nameWidth = result.Steps.Select(step => ConsoleTextFormatter.GetDisplayWidth(step.Name)).DefaultIfEmpty(0).Max();
+        int statusWidth = statuses.Select(status => ConsoleTextFormatter.GetDisplayWidth(status.Text)).DefaultIfEmpty(0).Max();
+        int durationWidth = durations.Select(ConsoleTextFormatter.GetDisplayWidth).DefaultIfEmpty(0).Max();
         int numberWidth = Math.Max(2, result.Steps.Count.ToString().Length);
         for (int index = 0; index < result.Steps.Count; index++)
         {
             var step = result.Steps[index];
             var status = statuses[index];
             ConsoleWorkflowOutput.Write((index + 1).ToString($"D{numberWidth}") + "  ", ConsoleColor.DarkGray);
-            ConsoleWorkflowOutput.Write(step.Name + new string(' ', nameWidth - GetDisplayWidth(step.Name) + 2));
+            ConsoleWorkflowOutput.Write(step.Name + new string(' ', nameWidth - ConsoleTextFormatter.GetDisplayWidth(step.Name) + 2));
             ConsoleWorkflowOutput.WriteMessage(status.Text, status.Kind);
 
-            ConsoleWorkflowOutput.Write(new string(' ', statusWidth - GetDisplayWidth(status.Text)));
+            ConsoleWorkflowOutput.Write(new string(' ', statusWidth - ConsoleTextFormatter.GetDisplayWidth(status.Text)));
             ConsoleWorkflowOutput.Write($" | 耗時{durations[index]}", ConsoleColor.DarkGray);
             if (step.FailureCount > 0 || step.InconclusiveCount > 0)
             {
-                ConsoleWorkflowOutput.Write(new string(' ', durationWidth - GetDisplayWidth(durations[index])));
+                ConsoleWorkflowOutput.Write(new string(' ', durationWidth - ConsoleTextFormatter.GetDisplayWidth(durations[index])));
             }
 
             if (step.FailureCount > 0)
@@ -60,12 +59,6 @@ public sealed class ConsoleWorkflowResultReporter
         ReportIssues(result.Steps);
         ReportDecisions(result.Decisions);
     }
-
-    /// <summary>
-    /// 以總分鐘與剩餘秒數顯示單次步驟耗時，超過一小時仍持續累計分鐘。
-    /// </summary>
-    private static string FormatDuration(TimeSpan duration)
-        => $"{(long)duration.TotalMinutes}分{duration.Seconds}秒";
 
     /// <summary>
     /// 在需修正的驗收紀錄下列出當輪 Findings，沒有對應 Finding 的失敗項目則以證據補充。
@@ -167,13 +160,4 @@ public sealed class ConsoleWorkflowResultReporter
             _ => ("[未通過]", step.HasIssues ? AppServerWorkflowMessageKind.Warning : AppServerWorkflowMessageKind.Error)
         };
     }
-
-    /// <summary>
-    /// 依常見中英文等寬終端機的欄寬計算，避免中文字元使欄位錯位。
-    /// </summary>
-    private static int GetDisplayWidth(string text)
-        => text.EnumerateRunes().Sum(character => character.Value is
-            >= 0x2E80 and <= 0xA4CF or >= 0xF900 and <= 0xFAFF or
-            >= 0xFF01 and <= 0xFF60 or >= 0xFFE0 and <= 0xFFE6 or
-            >= 0x20000 and <= 0x3FFFD ? 2 : 1);
 }
