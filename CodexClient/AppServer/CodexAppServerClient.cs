@@ -1,5 +1,5 @@
 ﻿
-using System.Text;
+using CodexClient.AppServer.Internal;
 using System.Text.Json;
 using System.Text.Encodings.Web;
 using System.Text.Unicode;
@@ -159,95 +159,14 @@ public sealed class CodexAppServerClient : IAsyncDisposable, IAppServerClient
 
         await _turnLock.WaitAsync(cancellationToken);
         using var logScope = _logger.BeginScope("ThreadId: {ThreadId}", threadId);
-        var items = new List<JsonElement>();
-        var errors = new List<JsonElement>();
-        var diagnosticsSync = new object();
-        string? currentTurnId = null;
+        var collector = new AppServerTurnCollector(threadId, _logger, () => StandardError,
+            diagnostics => LastTurnDiagnostics = diagnostics);
         LastTurnDiagnostics = null;
-        /// <summary>
-        /// 在同步鎖內擷取目前 turn 的項目、錯誤與標準錯誤快照。
-        /// </summary>
-        AppServerTurnDiagnostics Snapshot()
-        {
-            lock (diagnosticsSync)
-                return new(threadId, currentTurnId,
-                    Array.AsReadOnly(items.ToArray()), Array.AsReadOnly(errors.ToArray()), StandardError);
-        }
         try
         {
             _logger.LogInformation("Codex turn starting");
-            var turnCompletion = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var response = new StringBuilder();
-            string? finalResponse = null;
-            /// <summary>
-            /// 處理目前 thread 的通知，累積回覆、診斷與 turn 完成結果。
-            /// </summary>
-            void OnNotification(AppServerEvent notification)
-            {
-                JsonElement parameters = notification.Params;
-                if (parameters.ValueKind != JsonValueKind.Object || !parameters.TryGetProperty("threadId", out var threadValue) || threadValue.GetString() != threadId)
-                {
-                    return;
-                }
-
-                if (notification.Method == "item/completed" && parameters.TryGetProperty("item", out var completedItem))
-                {
-                    lock (diagnosticsSync)
-                    {
-                        items.Add(completedItem.Clone());
-                        LastTurnDiagnostics = Snapshot();
-                    }
-                }
-                if (notification.Method == "error")
-                {
-                    _logger.LogWarning("Codex reported an error event. Details: {Details}", parameters);
-                    lock (diagnosticsSync)
-                    {
-                        errors.Add(parameters.Clone());
-                        LastTurnDiagnostics = Snapshot();
-                    }
-                }
-
-                if (notification.Method is "item/started" or "item/completed" &&
-                    parameters.TryGetProperty("item", out var commandItem) &&
-                    commandItem.TryGetProperty("type", out var commandType) &&
-                    commandType.GetString() == "commandExecution")
-                {
-                    string? itemId = commandItem.TryGetProperty("id", out var id) ? id.GetString() : null;
-                    if (notification.Method == "item/started")
-                    {
-                        _logger.LogInformation("Command started: {ItemId}, {Command}", itemId,
-                            commandItem.TryGetProperty("command", out var command) ? command.GetString() : null);
-                    }
-                    else
-                    {
-                        _logger.LogInformation("Command completed: {ItemId}, ExitCode: {ExitCode}", itemId,
-                            commandItem.TryGetProperty("exitCode", out var exitCode) ? exitCode.ToString() : null);
-                    }
-                }
-
-                if (notification.Method == "item/agentMessage/delta" && parameters.TryGetProperty("delta", out var delta))
-                {
-                    response.Append(delta.GetString());
-                }
-
-                if (notification.Method == "item/completed" &&
-                    parameters.TryGetProperty("item", out var item) &&
-                    item.TryGetProperty("type", out var itemType) &&
-                    itemType.GetString() == "agentMessage" &&
-                    item.TryGetProperty("text", out var text))
-                {
-                    finalResponse = text.GetString();
-                }
-
-                if (notification.Method == "turn/completed")
-                {
-                    turnCompletion.TrySetResult(parameters.GetProperty("turn").Clone());
-                }
-            }
-
             // 必須在送出 turn/start 前訂閱，避免漏接快速完成的 Turn。
-            _connection.NotificationReceived += OnNotification;
+            _connection.NotificationReceived += collector.HandleNotification;
 
             try
             {
@@ -256,20 +175,16 @@ public sealed class CodexAppServerClient : IAsyncDisposable, IAppServerClient
                 string turnId = result.GetProperty("turn").GetProperty("id").GetString() ?? throw new JsonException("Turn ID is missing.");
                 _logger.LogInformation("Codex turn started. TurnId: {TurnId}", turnId);
 
-                lock (diagnosticsSync)
-                {
-                    currentTurnId = turnId;
-                    LastTurnDiagnostics = Snapshot();
-                }
+                collector.SetTurnId(turnId);
                 // 同時等待 Turn 完成或底層連線終止。
-                Task finished = await Task.WhenAny(turnCompletion.Task, _connection.Completion).WaitAsync(cancellationToken);
+                Task finished = await Task.WhenAny(collector.Completion, _connection.Completion).WaitAsync(cancellationToken);
                 if (finished == _connection.Completion)
                 {
                     await _connection.Completion;
                     throw new EndOfStreamException("Connection closed before Turn completed.");
                 }
 
-                JsonElement completed = await turnCompletion.Task.WaitAsync(cancellationToken);
+                JsonElement completed = await collector.Completion.WaitAsync(cancellationToken);
                 string completedTurnId = completed.GetProperty("id").GetString() ?? throw new JsonException("Completed Turn ID is missing.");
                 if (completedTurnId != turnId)
                 {
@@ -290,9 +205,9 @@ public sealed class CodexAppServerClient : IAsyncDisposable, IAppServerClient
                     threadId,
                     turnId,
                     status,
-                    finalResponse ?? response.ToString())
+                    collector.Response)
                 {
-                    Diagnostics = Snapshot(),
+                    Diagnostics = collector.Snapshot(),
                     Error = completed.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null
                         ? error.ToString()
                         : null
@@ -300,12 +215,12 @@ public sealed class CodexAppServerClient : IAsyncDisposable, IAppServerClient
             }
             finally
             {
-                _connection.NotificationReceived -= OnNotification;
+                _connection.NotificationReceived -= collector.HandleNotification;
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            _logger.LogWarning("Codex execution interrupted. Reason: {Reason}, TurnId: {TurnId}", "Cancelled", currentTurnId);
+            _logger.LogWarning("Codex execution interrupted. Reason: {Reason}, TurnId: {TurnId}", "Cancelled", collector.TurnId);
             // 第一版不支援中斷後繼續重用相同連線。
             // 直接關閉 Process，避免背景 Turn 繼續執行。
             await DisposeAsync();
@@ -313,12 +228,12 @@ public sealed class CodexAppServerClient : IAsyncDisposable, IAppServerClient
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Codex execution failed. TurnId: {TurnId}", currentTurnId);
+            _logger.LogError(ex, "Codex execution failed. TurnId: {TurnId}", collector.TurnId);
             throw;
         }
         finally
         {
-            LastTurnDiagnostics = Snapshot();
+            LastTurnDiagnostics = collector.Snapshot();
             _turnLock.Release();
         }
     }

@@ -197,6 +197,7 @@ await CheckAsync("transport cancellation closes the client and preserves partial
     try { await client.StartThreadAsync(workspace); throw new Exception("Expected disposed client."); }
     catch (ObjectDisposedException) { }
 });
+passed += await AppServerTurnCollectorChecks.RunAsync();
 passed += await NetworkAccessChecks.RunAsync(workspace);
 passed += await ReasoningEffortChecks.RunAsync(workspace);
 passed += await ServiceTierChecks.RunAsync(workspace);

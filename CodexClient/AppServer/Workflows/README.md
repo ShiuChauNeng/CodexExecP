@@ -11,11 +11,14 @@
 | WorkflowAcceptanceTracker | 本次 Run 各驗收步驟的累計次數與已知項目 ID |
 | WorkflowProgressScope | 步驟結果轉為進度、定期回報與輸出錯誤隔離 |
 | ConsoleTextFormatter | Console 共用欄寬、等待文字截短與分秒格式，不處理顏色、游標或流程判定 |
+| AppServerTurnCollector | 單一 App Server 回合的通知、回答累積與診斷快照，不處理請求或連線生命週期 |
 
 公開的 Workflow、步驟設定與結果型別保留於 `CodexClient.AppServer.Workflows`。
 執行器、問答協調、Prompt 組合、驗收追蹤與時間管理位於 `Internal/`，namespace 為 `CodexClient.AppServer.Workflows.Internal`。
 Console 顯示、輸入與通知位於 `ConsoleUI/`，namespace 為 `CodexClient.AppServer.Workflows.ConsoleUI`，不決定驗收是否通過。
 執行狀態仍在每次 Run 或每次步驟執行時建立。
+App Server 的通知收集器位於 `AppServer/Internal/`，namespace 為 `CodexClient.AppServer.Internal`；
+`CodexAppServerClient.RunTurnAsync` 保留請求送出、完成狀態與回合 ID 檢查、取消、解除訂閱及釋放處理。
 
 ## 持續討論步驟
 
