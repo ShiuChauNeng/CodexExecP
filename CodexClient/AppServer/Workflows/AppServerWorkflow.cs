@@ -14,6 +14,7 @@ public sealed class AppServerWorkflow
     private readonly WorkflowStepExecutor _stepExecutor;
     private readonly string _workspaceRoot;
     private readonly IProgress<AppServerWorkflowProgress>? _progress;
+    private readonly Func<AppServerWorkflowInputRequest, CancellationToken, Task<IReadOnlyList<string>>> _answerQuestionsAsync;
     private readonly List<AppServerWorkflowStep> _steps = [];
     private readonly object _sync = new();
     private int _running;
@@ -65,6 +66,7 @@ public sealed class AppServerWorkflow
         _workspaceRoot = Path.GetFullPath(workspaceRoot);
         _stepExecutor = new WorkflowStepExecutor(client, _workspaceRoot, answerQuestionsAsync);
         _progress = progress;
+        _answerQuestionsAsync = answerQuestionsAsync;
     }
 
 
@@ -215,7 +217,43 @@ public sealed class AppServerWorkflow
                         continue;
                     }
 
-                    string reason = $"必要驗收項目仍無法判定，已達補查上限（{acceptance.MaxInconclusiveRetries} 次）。";
+                    if (acceptance.OnInconclusiveLimit == InconclusiveLimitAction.AskUser)
+                    {
+                        result = await WorkflowAcceptanceIntervention.ResolveAsync(acceptance, result,
+                            steps.Take(nextIndex).Select(item => item.Name).ToArray(), _answerQuestionsAsync, progress, cancellationToken);
+                        results[^1] = result;
+                        if (result.Error is not null)
+                        {
+                            progress.ReportStepResult(result);
+                            string errorReason = $"驗收人工處理失敗：{result.Error.Message}";
+                            progress.Update(AppServerWorkflowStatus.Stopped, errorReason, step.Name, result.ThreadId,
+                                messageKind: AppServerWorkflowMessageKind.Error);
+                            return Finish(false, step.Name, results, threads, result.Error, errorReason);
+                        }
+                        var intervention = result.Intervention!;
+                        if (intervention.Action == AcceptanceInterventionAction.Waive)
+                        {
+                            progress.Update(AppServerWorkflowStatus.StepCompleted, $"使用者已豁免本次驗收：{intervention.Reason}",
+                                step.Name, result.ThreadId, result.Duration, AppServerWorkflowMessageKind.Warning);
+                            nextIndex++;
+                            continue;
+                        }
+                        if (intervention.Action is AcceptanceInterventionAction.RetryAcceptance or AcceptanceInterventionAction.ReturnToStep)
+                        {
+                            retryFeedback = result;
+                            if (intervention.Action == AcceptanceInterventionAction.ReturnToStep)
+                            {
+                                nextIndex = indices[intervention.TargetStep!];
+                            }
+                            progress.Update(AppServerWorkflowStatus.Running,
+                                $"依使用者指示前往 {steps[nextIndex].Name}。", step.Name, result.ThreadId,
+                                messageKind: AppServerWorkflowMessageKind.Warning);
+                            continue;
+                        }
+                    }
+                    string reason = result.Intervention is { Action: AcceptanceInterventionAction.Stop } stopped
+                        ? $"使用者選擇停止流程。{stopped.Reason}"
+                        : $"必要驗收項目仍無法判定，已達補查上限（{acceptance.MaxInconclusiveRetries} 次）。";
                     progress.Update(AppServerWorkflowStatus.Stopped, $"{step.Name}：{reason}", step.Name, result.ThreadId,
                         messageKind: AppServerWorkflowMessageKind.Warning);
                     return Finish(false, step.Name, results, threads, stopReason: reason);

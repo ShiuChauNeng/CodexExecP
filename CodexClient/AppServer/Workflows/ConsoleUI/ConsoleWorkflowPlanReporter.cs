@@ -44,6 +44,7 @@ public sealed class ConsoleWorkflowPlanReporter
             }
             if (step is AppServerAcceptanceStep acceptance)
             {
+                ConsoleWorkflowOutput.WriteLine($"{indent}補查達上限：{acceptance.OnInconclusiveLimit}");
                 ConsoleWorkflowOutput.WriteLine($"{indent}驗收：{acceptance.FailureSeverity} 以上視為失敗 | 失敗上限 {acceptance.MaxFailures} 次 | 額外補查 {acceptance.MaxInconclusiveRetries} 次 | 返回 {acceptance.RetryStep}");
                 if (acceptance.RequiredCriterionIds.Count > 0)
                 {

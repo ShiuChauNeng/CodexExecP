@@ -158,7 +158,7 @@ try
         requestLogger: loggerFactory.CreateLogger(CodexAppServerClient.RequestLogCategory));
     await client.StartAsync(applicationId);
 
-    // 需求決策測試：原始 Spec 不變，由使用者確認的決策補充驗收依據。
+    // 人工處理測試：首次缺少證據，立即觸發 Inconclusive 選單。
     var handler = new ConsoleWorkflowInputHandler();
     var reporter = new ConsoleWorkflowProgressReporter();
     var writeOptions = new AppServerOptions
@@ -169,21 +169,27 @@ try
     string workspaceRoot = @"C:\Users\User\Desktop\TestProj";
     var workflow = new AppServerWorkflow(client, workspaceRoot, handler.AnswerAsync, reporter);
 
-
-    //Console.WriteLine($"測試工作區：{workspaceRoot}");
-    //Console.WriteLine("本次將建立或覆寫 DecisionDemo.Spec.md、DecisionDemo.Result.txt、DecisionDemo.Acceptance.md。");
-    //Console.WriteLine("原始 Spec 要求 ERROR。建議在實作提問時回答 EMPTY，再選 1 確認為需求變更。");
-    //Console.WriteLine("也可以重跑時選 2 不記錄，觀察驗收是否指出與原始 Spec 不一致。");
+    Console.WriteLine($"測試工作區：{workspaceRoot}");
+    Console.WriteLine("本次使用 InconclusiveDemo.Spec.md、InconclusiveDemo.Result.txt、InconclusiveDemo.Evidence.txt、InconclusiveDemo.Acceptance.md。");
+    Console.WriteLine("Spec 會刪除本範例的舊證據檔，確保每次重新執行都能測試人工處理選單。");
+    Console.WriteLine("選 1：輸入「再次確認證據檔是否存在；不存在就維持 NotEvaluated」，可觀察再次詢問。");
+    Console.WriteLine("選 2：輸入「建立 InconclusiveDemo.Evidence.txt，內容為 VERIFIED」，返回步驟輸入 Implement，可觀察補齊後通過。");
+    Console.WriteLine("選 3：填寫豁免原因，觀察已豁免與後續 CodingStyle；選 4：觀察流程停止。");
 
     workflow
         .Add(new AppServerWorkflowStep(
             WorkflowNames.Spec,
             """
-            這是獨立的需求決策測試。只建立或覆寫 DecisionDemo.Spec.md，內容如下：
-            # 需求決策測試 Spec
-            - NOT_FOUND_RESULT：找不到資料時，DecisionDemo.Result.txt 必須只有一行 ERROR。
+            這是驗收無法判定後由使用者介入的測試。不需要 Skill，也不需要建立程式專案。
+            只建立或覆寫 InconclusiveDemo.Spec.md，內容如下：
+            # 人工處理測試 Spec
+            - ARITHMETIC：InconclusiveDemo.Result.txt 必須只有一行 1+1=2。
+            - MANUAL_EVIDENCE：InconclusiveDemo.Evidence.txt 必須只有一行 VERIFIED。
+            - 證據檔不存在時，MANUAL_EVIDENCE 必須回報 NotEvaluated，不能當作 Passed 或產品缺陷。
+            - 證據檔存在但內容不正確時，MANUAL_EVIDENCE 回報 Failed。
 
-            不修改其他檔案，不詢問使用者，不以舊的測試結果變更以上規格。
+            若 InconclusiveDemo.Evidence.txt 已存在，刪除這個檔案，確保本次測試從缺少證據開始。
+            不刪除其他檔案，不自行補齊證據，不詢問使用者。
             """)
         {
             Options = writeOptions
@@ -191,47 +197,39 @@ try
         .Add(new AppServerWorkflowStep(
             WorkflowNames.Implement,
             """
-            讀取 DecisionDemo.Spec.md。這是示範實作期間需求問答的測試，不需要產生程式碼。
-            首次執行必須先用 state=needs_input 提問：
-            「原始 Spec 要求找不到資料時輸出 ERROR。你希望保留 ERROR，還是改為 EMPTY？請回答 ERROR 或 EMPTY。」
-            不要在使用者回答前寫入結果，也不要自行推測答案或呼叫 request_user_input。
-
-            取得回答後，只將使用者選擇的 ERROR 或 EMPTY 寫入 DecisionDemo.Result.txt，一行一個值。
-            若回答無法判斷，繼續詢問。不修改原始 Spec，也不自行將回答寫成已核准的需求文件。
-            使用者是否確認為需求決策由 Workflow 處理，不需要你另外詢問。
-
-            若後續收到驗收失敗回饋，依該次驗收的規格與已確認決策修正結果，不重新執行首次提問。
-            只處理本範例的結果檔案，不修改其他檔案。
+            讀取 InconclusiveDemo.Spec.md。只建立或覆寫 InconclusiveDemo.Result.txt，內容只有一行 1+1=2。
+            首次執行刻意不建立 InconclusiveDemo.Evidence.txt，這是測試無法判定時的人工處理機制。
+            不詢問使用者，不修改 Spec 或驗收報表，不修改其他檔案。
+            後續若收到使用者提供的人工處理指示，依指示補齊本範例的證據檔，不重新執行 Spec 或刪除證據。
             """)
         {
-            Options = writeOptions,
-            RecordDecisionsTo = WorkflowNames.Implement,
-            ReadDecisionsFrom = [WorkflowNames.Implement]
+            Options = writeOptions
         })
         .Add(new AppServerAcceptanceStep(
             WorkflowNames.Acceptance,
             """
-            讀取 DecisionDemo.Spec.md 與 DecisionDemo.Result.txt，驗收 NOT_FOUND_RESULT。
-            驗收依據為原始 Spec，加上本輪 Prompt 附加的使用者已確認需求決策。
-            已確認決策若將 ERROR 改為 EMPTY，就依 EMPTY 驗收；沒有該決策時仍依原始 Spec 的 ERROR 驗收。
-            不可從結果檔案或實作者的說明反推規格，也不可自行修改 Spec 或結果檔案。
-
-            不符合有效需求時，該 Check 回報 Failed，問題列為 Error；符合則回報 Passed。
-            證據須包含檔案實際內容。建立或覆寫 DecisionDemo.Acceptance.md，列出原規格、
-            收到的已確認決策、實際結果與判定，並將該路徑放入驗收結果的 reportPath。
+            讀取 InconclusiveDemo.Spec.md、InconclusiveDemo.Result.txt 與 InconclusiveDemo.Evidence.txt，
+            回報 ARITHMETIC 與 MANUAL_EVIDENCE 兩個驗收項目的實際狀態與證據。
+            Result.txt 為 1+1=2 時，ARITHMETIC 回報 Passed；否則回報 Failed，問題列為 Error。
+            Evidence.txt 不存在時，MANUAL_EVIDENCE 回報 NotEvaluated，證據說明實際缺少的路徑。
+            缺少證據是刻意設計的無法判定，不列為 Error Finding，也不放在外層 issues，不提問，不要求 AI 自己決定是否豁免。
+            Evidence.txt 存在且內容只有一行 VERIFIED 時，MANUAL_EVIDENCE 回報 Passed；其他內容回報 Failed，問題列為 Error。
+            每次補查都重新讀取檔案，不沿用前次判定；不能因為已補查過或使用者要求重試就當成通過。
+            只建立或覆寫 InconclusiveDemo.Acceptance.md，列出本次實際內容、狀態與原因，
+            將此路徑放入 reportPath。不修改 Spec、Result.txt 或 Evidence.txt，不自行補齊證據。
             """)
         {
             Options = writeOptions,
             FailureSeverity = FindingSeverity.Error,
-            MaxInconclusiveRetries = 2,
+            MaxInconclusiveRetries = 0,
+            OnInconclusiveLimit = InconclusiveLimitAction.AskUser,
             MaxFailures = 3,
             RetryStep = WorkflowNames.Implement,
-            RequiredCriterionIds = ["NOT_FOUND_RESULT"],
-            ReadDecisionsFrom = [WorkflowNames.Implement]
+            RequiredCriterionIds = ["ARITHMETIC", "MANUAL_EVIDENCE"]
         })
         .Add(new AppServerWorkflowStep(
             WorkflowNames.CodingStyle,
-            "只整理 DecisionDemo.Result.txt 的文字格式：移除多餘空白行，保留單行原始值與一個行尾換行。不得變更 ERROR／EMPTY 值，不修改 Spec 或驗收報表。")
+            "只整理 InconclusiveDemo.Result.txt 的文字格式：保留單行 1+1=2 與一個行尾換行，不修改 Spec、證據或驗收報表。")
         {
             Options = writeOptions
         });

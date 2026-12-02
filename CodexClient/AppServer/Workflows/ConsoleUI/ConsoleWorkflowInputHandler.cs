@@ -23,6 +23,10 @@ public sealed class ConsoleWorkflowInputHandler
         {
             ConsoleWorkflowNotifier.Notify();
         }
+        if (request.InconclusiveResult is not null)
+        {
+            return await ReadInterventionAsync(request, cancellationToken);
+        }
 
         var answers = new List<string>();
         foreach (string question in request.Questions)
@@ -53,6 +57,51 @@ public sealed class ConsoleWorkflowInputHandler
         }
         ConsoleWorkflowOutput.WriteQuestionLine($"[{request.StepName}] 請回答以下問題：");
         ConsoleWorkflowOutput.WriteLine(request.Message);
+    }
+
+    /// <summary>
+    /// 收集人工處理選項、必要說明與有效返回目標；輸入結束時維持取消，不自動豁免。
+    /// </summary>
+    private static async Task<IReadOnlyList<string>> ReadInterventionAsync(AppServerWorkflowInputRequest request,
+        CancellationToken cancellationToken)
+    {
+        ConsoleWorkflowOutput.WriteQuestionLine(request.Questions[0]);
+        string choice;
+        do
+        {
+            choice = (await ReadAnswerAsync(false, cancellationToken)).Trim();
+            if (choice is not ("1" or "2" or "3" or "4"))
+            {
+                ConsoleWorkflowOutput.WriteQuestionLine("請輸入 1、2、3 或 4。");
+            }
+            else if (choice == "2" && request.ReturnStepNames.Count == 0)
+            {
+                ConsoleWorkflowOutput.WriteQuestionLine("沒有可返回的先前步驟，請改選其他方式。");
+            }
+        }
+        while (choice is not ("1" or "2" or "3" or "4") || choice == "2" && request.ReturnStepNames.Count == 0);
+
+        if (choice == "4")
+        {
+            return [choice, "", ""];
+        }
+        ConsoleWorkflowOutput.WriteQuestionLine(choice == "3" ? "請說明豁免原因（本次驗收仍保留無法判定）：" : "請提供補充說明或處理指示：");
+        string reason = await ReadAnswerAsync(false, cancellationToken);
+        string target = "";
+        if (choice == "2")
+        {
+            ConsoleWorkflowOutput.WriteQuestionLine($"請輸入返回步驟名稱：{string.Join("、", request.ReturnStepNames)}");
+            do
+            {
+                target = (await ReadAnswerAsync(false, cancellationToken)).Trim();
+                if (!request.ReturnStepNames.Contains(target, StringComparer.Ordinal))
+                {
+                    ConsoleWorkflowOutput.WriteQuestionLine("請輸入清單中的步驟名稱（區分大小寫）。");
+                }
+            }
+            while (!request.ReturnStepNames.Contains(target, StringComparer.Ordinal));
+        }
+        return [choice, reason, target];
     }
 
     /// <summary>

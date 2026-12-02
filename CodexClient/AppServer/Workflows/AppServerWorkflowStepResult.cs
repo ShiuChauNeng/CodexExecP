@@ -59,6 +59,11 @@ public sealed record AppServerWorkflowStepResult(string Name, string? ThreadId, 
     public int InconclusiveCount { get; internal init; }
 
     /// <summary>
+    /// 此次驗收補查達上限後的人工處理紀錄；僅豁免會將 Accepted 設為 true，原始判定仍保留。
+    /// </summary>
+    public AppServerAcceptanceIntervention? Intervention { get; internal init; }
+
+    /// <summary>
     /// 取得步驟是否成功完成並通過接受條件。
     /// </summary>
     public bool Succeeded => Completed && (AcceptanceDecision is null ? !HasIssues : Accepted);

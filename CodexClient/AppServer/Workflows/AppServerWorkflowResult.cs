@@ -1,7 +1,7 @@
 namespace CodexClient.AppServer.Workflows;
 
 /// <summary>
-/// Succeeded 表示流程正常走到結尾，且各已執行驗收步驟的最後一次結果均通過。
+/// Succeeded 表示流程正常走到結尾，且各已執行驗收步驟的最後一次結果均通過或經使用者明確豁免。
 /// Steps 保留重跑前驗收不通過的結果，不包含跳過的步驟。
 /// </summary>
 public sealed record AppServerWorkflowResult(

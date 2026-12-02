@@ -72,7 +72,7 @@ var discussionResult = await discussionWorkflow.RunAsync();
 | ④ C# 整體驗收決策 | `AcceptanceDecision.Passed` | 必要項目均通過，且沒有觸發失敗條件 | 驗收接受，繼續下一步 |
 | ④ C# 整體驗收決策 | `AcceptanceDecision.NeedsRevision` | 已確認有需要修正的問題 | `FailureCount + 1`，返回 `RetryStep`；達 `MaxFailures` 就停止，預設第 3 次失敗停止 |
 | ④ C# 整體驗收決策 | `AcceptanceDecision.Inconclusive` | 沒有已確認的失敗條件，但不足以判定通過 | `InconclusiveCount + 1`，重跑目前驗收步驟補查；預設最多額外補查 2 次 |
-| ⑤ Workflow 結果層 | `Succeeded = true` | 流程正常走到結尾，且各已執行驗收步驟的最後一次結果均通過 | 回傳流程成功，保留所有執行歷程 |
+| ⑤ Workflow 結果層 | `Succeeded = true` | 流程正常走到結尾，且各已執行驗收步驟的最後一次結果均通過或經使用者明確豁免 | 回傳流程成功，保留所有執行歷程與人工處理紀錄 |
 | ⑤ Workflow 結果層 | `Succeeded = false` | 某步驟錯誤、接受條件未過，或達驗收上限 | 停止後續步驟，回傳已執行結果 |
 
 例如，下列各層結果可以同時成立：
@@ -154,7 +154,7 @@ workflow.Add(implementStep).Add(acceptance).Add(styleStep);
 
 - `FailureSeverity` 預設 Error；嚴重程度由高至低為 Error、Warning、Info。設為 Warning 時，Error 與 Warning 都算失敗。
 - `MaxFailures` 預設 3，第三次失敗即停止，不再返回修正；第三次驗收若通過，仍可繼續。
-- `MaxInconclusiveRetries` 預設 2；必要項目無法判定時，只重跑驗收步驟補查，最多額外兩次。設為 0 則立即停止。
+- `MaxInconclusiveRetries` 預設 2；必要項目無法判定時，只重跑驗收步驟補查，最多額外兩次。設為 0 則直接執行上限處理，預設停止；可選擇詢問使用者。
   補查使用該步驟原有的 Thread 設定，保留原驗收指令，附上前輪完整結果、問題及證據；不返回實作步驟。
   補查額度與產品缺陷次數分開，各驗收步驟在同一次 Run 中獨立累計，不因中途修正或通過而重設。
 - `RetryStep` 必須指定已加入 Workflow 的步驟名稱，區分大小寫。
@@ -192,9 +192,37 @@ Failed 的驗收項目代表必要條件不符合，即使 Findings 沒有 Error
 驗收 Step 也不能同時設定 NextStep，避免與自動分流衝突。
 
 `result.Steps` 保留每次執行；透過各結果的 AcceptanceDecision、FailureCount、InconclusiveCount 查閱驗收狀態。
-InconclusiveCount 為累計回傳無法判定的次數；例如補查上限為 2，第三次仍無法判定時停止。
+InconclusiveCount 為累計回傳無法判定的次數；例如補查上限為 2，第三次仍無法判定時依 OnInconclusiveLimit 停止或詢問使用者。
 驗收不通過但已正常執行時，Completed=true、Accepted=false、Succeeded=false、Error=null。
 重跑後通過可使整個 Workflow 成功，先前失敗的驗收紀錄仍保留。
+
+## 無法判定時的人工處理
+
+驗收步驟可選擇在補查達上限後等待使用者處理，預設仍為 `Stop`：
+
+```csharp
+new AppServerAcceptanceStep("Acceptance", "依規格進行驗收")
+{
+    RetryStep = "Implement",
+    MaxInconclusiveRetries = 2,
+    OnInconclusiveLimit = InconclusiveLimitAction.AskUser
+};
+```
+
+| 選擇 | 行為 |
+|---|---|
+| 1 補充說明後再驗收 | 必須提供查驗方向，附加到驗收 Prompt，再驗收一次；仍無法判定時再次詢問，不重設計數、不自動增加一批補查 |
+| 2 返回指定步驟 | 必須提供處理指示與宣告順序中位於驗收前的步驟名稱；返回後沿原有 Workflow 路由執行，使用原有 thread 設定 |
+| 3 豁免本次驗收並繼續 | 必須提供豁免原因；原始判定仍為 Inconclusive，只有流程接受條件 Accepted 改為 true，報表以橘色顯示「已豁免」 |
+| 4 停止流程 | 回傳 Succeeded=false，保留驗收歷程與人工停止紀錄 |
+
+- `result.Steps` 中該次結果的 `Intervention` 記錄選項、原始說明、返回目標與確認時間；回饋及討論 Step 均可讀取，未自動存檔。
+- 豁免只適用於該次驗收、該個步驟；後續再次執行該驗收時須重新判定，不沿用舊豁免。結尾檢查承認最新結果上的豁免，其他驗收仍須通過或各自豁免。
+- 人工處理共用 Workflow 輸入 callback。`request.InconclusiveResult` 非 null 時，回傳三個字串：選項（1–4）、說明、返回目標；不用的欄位回傳空字串。可返回的名稱在 `ReturnStepNames`。
+- 等待人工選擇適用該步驟 `InputTimeout` 與剩餘整體 `Timeout`；不消耗 AI 的 `ExecutionTimeout` 或 `MaxInputRounds`。人工等待時間計入該次結果的 Duration。
+- 無效回覆、回呼失敗或逾時停止流程並保留 Error；外部取消維持取消，EOF 不會自動視為豁免。Console 會重問無效選項、空白說明與無效返回名稱。
+- 只有已正常完成的 Inconclusive 達補查上限才詢問。NeedsRevision、失敗次數上限、格式／執行錯誤及 StopOnIssues=true 的停止規則維持原樣。
+- 補充說明僅作用於這次處理回饋，不自動記錄為需求變更，也不直接修改必要驗收項目、Skill 或 Spec。
 
 ## 一般步驟分流
 
@@ -315,11 +343,11 @@ Reporter 不自行推算重試上限；手動建立結果未提供 StopReason �
 - `Completed`：取得任務產出，而且選填的 `ValidateCompletionAsync` 已通過。
 - `HasIssues`：AI 回報尚未解決的問題；不是所有工具失敗的集合，也不直接代表驗收是否通過。
 - Step 的 `Succeeded`：一般步驟為 Completed 且沒有 issues；驗收 Step 為 Completed 且 Accepted。
-- `Accepted`：通過這個步驟的流程接受條件；驗收 Step 不通過時為 false。一般步驟 StopOnIssues=false 時允許帶 issues 完成。
-- Workflow 的 `Succeeded`：流程正常走到結尾，且各已執行驗收步驟的最後一次結果均通過；歷程可以包含重跑前未通過的驗收結果。
+- `Accepted`：符合這個步驟的流程接受條件；驗收 Step 未通過且未獲人工豁免時為 false。一般步驟 StopOnIssues=false 時允許帶 issues 完成。
+- Workflow 的 `Succeeded`：流程正常走到結尾，且各已執行驗收步驟的最後一次結果均通過或獲明確豁免；歷程可以包含重跑前未通過的驗收結果。
 
 結尾驗收檢查依步驟名稱分組（區分大小寫），只看每個已執行 `AppServerAcceptanceStep` 的最後一次結果。
-先前失敗、後來通過可以正常成功；若仍未通過，就回傳 `Succeeded=false`、`Error=null`，
+先前失敗、後來通過或人工豁免可以正常成功；若仍未通過且未豁免，就回傳 `Succeeded=false`、`Error=null`，
 `FailedStep` 指向第一個尚未通過的驗收，`StopReason` 列出所有尚未通過的驗收名稱與決策，並回報 Stopped 而非 Completed。
 這項檢查不自動重跑、不增加失敗或補查次數，也不要求因分流而從未執行的驗收必須通過。
 它只確認既有驗收結果，不會重新執行測試，亦不會自動判定後續步驟是否使先前的 Passed 失效；需要再次驗證時仍須安排驗收步驟。

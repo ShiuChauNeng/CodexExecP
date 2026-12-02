@@ -64,7 +64,8 @@ public sealed class AppServerDiscussionStep : AppServerWorkflowStep
             Message = step.Execution?.Message,
             Issues = step.Execution?.Issues,
             Data = step.Execution?.Data,
-            step.Decisions
+            step.Decisions,
+            step.Intervention
         });
         return prompt + "\n\n先依上述指令說明目前結果；後續回答使用者的追問，完整回答放在 message。" +
             "每次回答完成使用 state=completed；需要釐清問題時才使用 needs_input。是否繼續討論由使用者決定。" +

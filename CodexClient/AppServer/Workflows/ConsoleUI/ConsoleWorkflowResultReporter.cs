@@ -54,6 +54,18 @@ public sealed class ConsoleWorkflowResultReporter
             }
             ConsoleWorkflowOutput.WriteLine("");
             ReportAcceptanceIssues(step, numberWidth + 2);
+            if (step.Intervention is { } intervention)
+            {
+                string action = intervention.Action switch
+                {
+                    AcceptanceInterventionAction.RetryAcceptance => "補充說明後再驗收",
+                    AcceptanceInterventionAction.ReturnToStep => "返回指定步驟",
+                    AcceptanceInterventionAction.Waive => "豁免本次驗收",
+                    _ => "停止流程"
+                };
+                ConsoleWorkflowOutput.WriteOrangeLine($"{new string(' ', numberWidth + 2)}人工處理：{action}" +
+                    $"{(intervention.TargetStep is null ? "" : $" 返回 {intervention.TargetStep}")} | {intervention.Reason} | {intervention.ConfirmedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
+            }
         }
         ConsoleWorkflowOutput.WriteLine("");
         ReportIssues(result.Steps);
@@ -148,6 +160,10 @@ public sealed class ConsoleWorkflowResultReporter
         if (!step.Completed)
         {
             return ("[執行失敗]", AppServerWorkflowMessageKind.Error);
+        }
+        if (step.Intervention?.Action == AcceptanceInterventionAction.Waive)
+        {
+            return ("[已豁免]", AppServerWorkflowMessageKind.Warning);
         }
         if (step.Accepted)
         {

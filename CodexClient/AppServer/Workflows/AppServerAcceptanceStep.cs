@@ -27,6 +27,11 @@ public sealed class AppServerAcceptanceStep : AppServerWorkflowStep
     public int MaxInconclusiveRetries { get; init; } = 2;
 
     /// <summary>
+    /// 補查達上限時停止或詢問使用者；預設維持停止。
+    /// </summary>
+    public InconclusiveLimitAction OnInconclusiveLimit { get; init; } = InconclusiveLimitAction.Stop;
+
+    /// <summary>
     /// 驗收不通過時要返回的步驟名稱。
     /// </summary>
     public string RetryStep { get; init; } = "";
@@ -137,6 +142,10 @@ public sealed class AppServerAcceptanceStep : AppServerWorkflowStep
         if (MaxInconclusiveRetries < 0)
         {
             throw new ArgumentOutOfRangeException(nameof(MaxInconclusiveRetries));
+        }
+        if (!Enum.IsDefined(OnInconclusiveLimit))
+        {
+            throw new ArgumentOutOfRangeException(nameof(OnInconclusiveLimit));
         }
         if (!Enum.IsDefined(FailureSeverity))
         {
