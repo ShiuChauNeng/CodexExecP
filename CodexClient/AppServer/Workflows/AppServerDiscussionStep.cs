@@ -51,7 +51,7 @@ public sealed class AppServerDiscussionStep : AppServerWorkflowStep
                 source.FailedStep,
                 source.StopReason,
                 Error = source.Error?.Message,
-                source.Decisions
+                Decisions = source.Decisions.Union(source.Steps.SelectMany(step => step.Decisions))
             }, jsonOptions);
         }
         var history = (SourceResult?.Steps ?? context.Steps).Select((step, index) => new
@@ -64,7 +64,10 @@ public sealed class AppServerDiscussionStep : AppServerWorkflowStep
             Message = step.Execution?.Message,
             Issues = step.Execution?.Issues,
             Data = step.Execution?.Data,
-            step.Decisions,
+            // 指定來源時由整體結果提供，流程內討論則排除 PromptBuilder 另行附加的群組。
+            Decisions = SourceResult is null
+                ? step.Decisions.Where(decision => !ReadDecisionsFrom.Contains(decision.Group, StringComparer.Ordinal))
+                : null,
             step.Intervention
         });
         return prompt + "\n\n先依上述指令說明目前結果；後續回答使用者的追問，完整回答放在 message。" +

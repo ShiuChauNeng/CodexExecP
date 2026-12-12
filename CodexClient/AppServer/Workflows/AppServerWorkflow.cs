@@ -219,8 +219,13 @@ public sealed class AppServerWorkflow
 
                     if (acceptance.OnInconclusiveLimit == InconclusiveLimitAction.AskUser)
                     {
+                        var executedNames = results.Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
+                        var returnSteps = steps.Take(nextIndex)
+                            .Where(item => executedNames.Contains(item.Name))
+                            .Where(item => item.Thread.Mode != AppServerThreadMode.Use || threads.ContainsKey(item.Thread.Key!))
+                            .Select(item => item.Name).ToArray();
                         result = await WorkflowAcceptanceIntervention.ResolveAsync(acceptance, result,
-                            steps.Take(nextIndex).Select(item => item.Name).ToArray(), _answerQuestionsAsync, progress, cancellationToken);
+                            Array.AsReadOnly(returnSteps), _answerQuestionsAsync, progress, cancellationToken);
                         results[^1] = result;
                         if (result.Error is not null)
                         {

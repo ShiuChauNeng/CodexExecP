@@ -118,12 +118,7 @@ public sealed class AppServerAcceptanceStep : AppServerWorkflowStep
         }
         IReadOnlyCollection<string> criteria = RequiredCriterionIds.Count > 0 ? RequiredCriterionIds : knownCriterionIds;
 
-        if (criteria.Count == 0)
-        {
-            return AcceptanceDecision.Inconclusive;
-        }
-
-        return result.Decide(criteria, FailureSeverity);
+        return result.DecideValidated(criteria, FailureSeverity);
     }
 
     /// <summary>

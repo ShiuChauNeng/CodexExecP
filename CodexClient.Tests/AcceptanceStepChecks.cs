@@ -206,6 +206,23 @@ internal static class AcceptanceStepChecks
             var second = await workflow.RunAsync();
             Assert(first.Succeeded && second.Succeeded && first.Steps.Last().FailureCount == 1 && second.Steps.Last().FailureCount == 1);
         });
+        await Check("a finding without checks still respects the failure threshold", async () =>
+        {
+            foreach (var severity in new[] { FindingSeverity.Error, FindingSeverity.Warning })
+            {
+                var client = new Client
+                {
+                    Assessment = (_, attempt) => attempt == 1
+                        ? new AcceptanceResult([], [new("F1", severity, null, "defect", "evidence", null)], "review.md")
+                        : Result()
+                };
+                var result = await Workflow(client).Add(new("Implement", "implement")).Add(Review()).RunAsync();
+                bool revision = severity == FindingSeverity.Error;
+                Assert(result.Succeeded && result.Steps[1].AcceptanceDecision ==
+                    (revision ? AcceptanceDecision.NeedsRevision : AcceptanceDecision.Inconclusive));
+                Assert(result.Steps[2].Name == (revision ? "Implement" : "Review"));
+            }
+        });
         await Check("inconclusive and empty assessments stop after bounded rechecks without a product failure", async () =>
         {
             foreach (bool empty in new[] { false, true })

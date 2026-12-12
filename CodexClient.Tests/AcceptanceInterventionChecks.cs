@@ -67,6 +67,16 @@ internal static class AcceptanceInterventionChecks
             Assert(client.Calls[0].Thread == client.Calls[2].Thread && client.Calls[2].Prompt.Contains("Add the missing observation point."));
             Assert(!client.Calls[2].Prompt.Contains("不修改實作") && !client.Calls[2].Prompt.Contains("[implement]"));
         });
+        await Check("skipped steps cannot be selected even by a custom callback", async () =>
+        {
+            var result = await Workflow(new Client(), (request, _) =>
+            {
+                Assert(request.ReturnStepNames.SequenceEqual(["Implement"]));
+                return Answer("2", "Retry skipped work", "Skipped");
+            }).Add(new AppServerWorkflowStep("Implement", "implement") { NextStep = _ => "Review" })
+                .Add(new("Skipped", "skipped")).Add(Review()).RunAsync();
+            Assert(!result.Succeeded && result.Error is ArgumentException && result.Steps.Count == 2);
+        });
         await Check("invalid choices, missing waiver reasons and nonpreceding targets stop safely", async () =>
         {
             string[][] invalid = [["9", "reason", ""], ["3", "", ""], ["2", "fix", "Missing"],

@@ -74,6 +74,17 @@ internal static class DiscussionStepChecks
                 prompt.Contains(JsonSerializer.Serialize(source.StopReason, jsonOptions)));
             Assert(source.FailedStep == "Implementation" && source.Steps.Count == 1);
         });
+        await Check("discussion includes a confirmed decision only once across result and history", async () =>
+        {
+            var client = new Client();
+            var source = await Workflow(client, (_, _) => Answer("")).Add(new("Before", "task")).RunAsync();
+            var decision = new AppServerWorkflowDecision("group", "Before", "thread", "turn",
+                "message", "question", "unique-answer", DateTimeOffset.UtcNow);
+            source = source with { Decisions = [decision], Steps = [source.Steps[0] with { Decisions = [decision] }] };
+            var result = await Workflow(client, (_, _) => Answer(""))
+                .Add(new AppServerDiscussionStep("Discuss", "Explain") { SourceResult = source }).RunAsync();
+            Assert(result.Succeeded && client.Calls.Last().Prompt.Split("unique-answer").Length == 2);
+        });
         await Check("a blank question ends normally without another AI turn", async () =>
         {
             var client = new Client();

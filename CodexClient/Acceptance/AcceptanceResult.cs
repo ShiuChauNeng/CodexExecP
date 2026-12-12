@@ -115,7 +115,14 @@ public sealed record AcceptanceResult(
         }
 
         Validate();
-        // 若有必要項目不符合規格，或有符合 failureSeverity 的 Findings，回傳 NeedsRevision。
+        return DecideValidated(requiredCriterionIds, failureSeverity);
+    }
+
+    /// <summary>
+    /// 判斷已驗證的資料。即使尚未取得必要項目 ID，也先檢查已知缺陷。
+    /// </summary>
+    internal AcceptanceDecision DecideValidated(IReadOnlyCollection<string> requiredCriterionIds, FindingSeverity failureSeverity)
+    {
         if (Checks.Any(check => check.Status == AcceptanceCheckStatus.Failed) ||
             Findings.Any(finding => failureSeverity switch
             {
@@ -129,7 +136,7 @@ public sealed record AcceptanceResult(
         }
 
         var checks = Checks.ToDictionary(check => check.CriterionId, StringComparer.Ordinal);
-        if (requiredCriterionIds.Any(id => !checks.TryGetValue(id, out var check) ||
+        if (requiredCriterionIds.Count == 0 || requiredCriterionIds.Any(id => !checks.TryGetValue(id, out var check) ||
             check.Status == AcceptanceCheckStatus.NotEvaluated))
         {
             return AcceptanceDecision.Inconclusive;

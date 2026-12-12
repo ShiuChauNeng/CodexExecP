@@ -89,7 +89,7 @@ turn.Status = completed                 回合正常結束
 
 - AI 負責回報任務 state、issues、單項驗收狀態與缺陷嚴重程度；C# 驗證資料並計算整體驗收決策與流程方向，不會自行判讀規格與實作是否一致。
 - `NotEvaluated` 是單一項目狀態，`Inconclusive` 是整體驗收決策，兩者不是一對一。必要項目漏報也會造成 Inconclusive；非必要項目 NotEvaluated 可以不阻擋通過。
-- 有可用必要項目清單時，已知缺陷優先於無法判定，會先返回修正。若沒有明確清單且尚未累積任何 Check ID，`Evaluate()` 會先回傳 Inconclusive，即使 Findings 有缺陷也不會進入 `Decide()`。
+- 已知缺陷優先於無法判定。即使沒有任何 Check ID，達到嚴重度門檻的 Finding 仍會觸發 NeedsRevision；未達門檻且沒有可驗收項目時才回傳 Inconclusive。
 - 未指定 `RequiredCriterionIds` 時，只能追蹤本次 Run 已回報的項目，無法發現從未回報的規格項目。每輪都需重新提供必要項目的狀態與證據。
 - JSON 格式不合法、驗收資料不完整、自訂驗證失敗、逾時或超過問答次數，會直接停止，不當作 NeedsRevision 返回修正。呼叫端取消則拋出取消例外；設定驗證等 Workflow 層級錯誤也會向呼叫端拋出。
 - `StopOnIssues=true` 的停止條件優先於驗收重試，即使已有驗收決策，也不會進入修正／補查分支或增加對應次數。issues 由 AI 填寫，不會從所有工具錯誤自動產生。
@@ -212,7 +212,7 @@ new AppServerAcceptanceStep("Acceptance", "依規格進行驗收")
 | 選擇 | 行為 |
 |---|---|
 | 1 補充說明後再驗收 | 必須提供查驗方向，附加到驗收 Prompt，再驗收一次；仍無法判定時再次詢問，不重設計數、不自動增加一批補查 |
-| 2 返回指定步驟 | 必須提供處理指示與宣告順序中位於驗收前的步驟名稱；返回後沿原有 Workflow 路由執行，使用原有 thread 設定 |
+| 2 返回指定步驟 | 必須提供處理指示。僅可選擇宣告於驗收前且本次已執行的步驟，使用 Use(key) 時必須有對應 thread。返回後沿原有路由執行 |
 | 3 豁免本次驗收並繼續 | 必須提供豁免原因；原始判定仍為 Inconclusive，只有流程接受條件 Accepted 改為 true，報表以橘色顯示「已豁免」 |
 | 4 停止流程 | 回傳 Succeeded=false，保留驗收歷程與人工停止紀錄 |
 
