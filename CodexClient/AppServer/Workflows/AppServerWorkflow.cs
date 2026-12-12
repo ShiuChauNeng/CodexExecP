@@ -179,7 +179,9 @@ public sealed class AppServerWorkflow
             cancellationToken.ThrowIfCancellationRequested();
 
             var step = steps[nextIndex];
-            AppServerWorkflowStepResult result = await _stepExecutor.ExecuteAsync(step, CreateContext(results, threads), progress, cancellationToken, acceptanceTracker.GetKnownCriterionIds(step.Name), retryFeedback);
+            var result = await _stepExecutor.ExecuteAsync(
+                step, CreateContext(results, threads), progress, cancellationToken,
+                acceptanceTracker.GetKnownCriterionIds(step.Name), retryFeedback);
             retryFeedback = null;
             bool taskAccepted = result.Completed && (!step.StopOnIssues || !result.HasIssues);
             result = acceptanceTracker.Record(result, taskAccepted);
@@ -203,85 +205,95 @@ public sealed class AppServerWorkflow
                 threads[step.Thread.Key!] = result.ThreadId!;
             }
 
-            // 無法判定時補查驗收；已知缺陷則返回實作，兩種次數獨立限制。
-            if (step is AppServerAcceptanceStep acceptance)
+            // 各分支更新下一步索引，只有需要停止時才回傳流程結果。
+            AppServerWorkflowResult? stopped = step switch
             {
-                if (result.AcceptanceDecision == AcceptanceDecision.Inconclusive)
-                {
-                    if (result.InconclusiveCount <= acceptance.MaxInconclusiveRetries)
-                    {
-                        retryFeedback = result;
-                        progress.Update(AppServerWorkflowStatus.Validating,
-                            $"{step.Name} 尚有必要項目無法判定，補查驗收（第 {result.InconclusiveCount}/{acceptance.MaxInconclusiveRetries} 次）。",
-                            step.Name, result.ThreadId, messageKind: AppServerWorkflowMessageKind.Warning);
-                        continue;
-                    }
+                AppServerAcceptanceStep acceptance when result.AcceptanceDecision == AcceptanceDecision.Inconclusive
+                    => await HandleInconclusiveAsync(acceptance, result),
+                AppServerAcceptanceStep acceptance when result.AcceptanceDecision == AcceptanceDecision.NeedsRevision
+                    => HandleNeedsRevision(acceptance, result),
+                _ => ResolveNextStep(step, result)
+            };
+            if (stopped is not null)
+            {
+                return stopped;
+            }
+        }
 
-                    if (acceptance.OnInconclusiveLimit == InconclusiveLimitAction.AskUser)
-                    {
-                        var executedNames = results.Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
-                        var returnSteps = steps.Take(nextIndex)
-                            .Where(item => executedNames.Contains(item.Name))
-                            .Where(item => item.Thread.Mode != AppServerThreadMode.Use || threads.ContainsKey(item.Thread.Key!))
-                            .Select(item => item.Name).ToArray();
-                        result = await WorkflowAcceptanceIntervention.ResolveAsync(acceptance, result,
-                            Array.AsReadOnly(returnSteps), _answerQuestionsAsync, progress, cancellationToken);
-                        results[^1] = result;
-                        if (result.Error is not null)
-                        {
-                            progress.ReportStepResult(result);
-                            string errorReason = $"驗收人工處理失敗：{result.Error.Message}";
-                            progress.Update(AppServerWorkflowStatus.Stopped, errorReason, step.Name, result.ThreadId,
-                                messageKind: AppServerWorkflowMessageKind.Error);
-                            return Finish(false, step.Name, results, threads, result.Error, errorReason);
-                        }
-                        var intervention = result.Intervention!;
-                        if (intervention.Action == AcceptanceInterventionAction.Waive)
-                        {
-                            progress.Update(AppServerWorkflowStatus.StepCompleted, $"使用者已豁免本次驗收：{intervention.Reason}",
-                                step.Name, result.ThreadId, result.Duration, AppServerWorkflowMessageKind.Warning);
-                            nextIndex++;
-                            continue;
-                        }
-                        if (intervention.Action is AcceptanceInterventionAction.RetryAcceptance or AcceptanceInterventionAction.ReturnToStep)
-                        {
-                            retryFeedback = result;
-                            if (intervention.Action == AcceptanceInterventionAction.ReturnToStep)
-                            {
-                                nextIndex = indices[intervention.TargetStep!];
-                            }
-                            progress.Update(AppServerWorkflowStatus.Running,
-                                $"依使用者指示前往 {steps[nextIndex].Name}。", step.Name, result.ThreadId,
-                                messageKind: AppServerWorkflowMessageKind.Warning);
-                            continue;
-                        }
-                    }
-                    string reason = result.Intervention is { Action: AcceptanceInterventionAction.Stop } stopped
-                        ? $"使用者選擇停止流程。{stopped.Reason}"
-                        : $"必要驗收項目仍無法判定，已達補查上限（{acceptance.MaxInconclusiveRetries} 次）。";
-                    progress.Update(AppServerWorkflowStatus.Stopped, $"{step.Name}：{reason}", step.Name, result.ThreadId,
-                        messageKind: AppServerWorkflowMessageKind.Warning);
-                    return Finish(false, step.Name, results, threads, stopReason: reason);
-                }
+        return CompleteWorkflow(results, threads, progress);
 
-                if (result.AcceptanceDecision == AcceptanceDecision.NeedsRevision)
-                {
-                    if (result.FailureCount >= acceptance.MaxFailures)
-                    {
-                        var error = new InvalidOperationException($"Acceptance step '{step.Name}' reached its failure limit ({acceptance.MaxFailures}). Failures: {result.FailureCount}.");
-                        string reason = $"驗收不通過，已達失敗上限（{acceptance.MaxFailures} 次）。";
-                        progress.Update(AppServerWorkflowStatus.Stopped, $"{step.Name}：{reason}", step.Name, result.ThreadId,
-                            messageKind: AppServerWorkflowMessageKind.Warning);
-                        return Finish(false, step.Name, results, threads, error, reason, AppServerWorkflowMessageKind.Warning);
-                    }
-
-                    nextIndex = indices[acceptance.RetryStep];
-                    retryFeedback = result;
-                    progress.Update(AppServerWorkflowStatus.NeedsRevision, $"{step.Name} 驗收不通過，返回 {acceptance.RetryStep}（累計失敗 {result.FailureCount} 次）。", step.Name, result.ThreadId);
-                    continue;
-                }
+        async Task<AppServerWorkflowResult?> HandleInconclusiveAsync(AppServerAcceptanceStep step, AppServerWorkflowStepResult result)
+        {
+            if (result.InconclusiveCount <= step.MaxInconclusiveRetries)
+            {
+                retryFeedback = result;
+                progress.Update(AppServerWorkflowStatus.Validating,
+                    $"{step.Name} 尚有必要項目無法判定，補查驗收（第 {result.InconclusiveCount}/{step.MaxInconclusiveRetries} 次）。",
+                    step.Name, result.ThreadId, messageKind: AppServerWorkflowMessageKind.Warning);
+                return null;
             }
 
+            if (step.OnInconclusiveLimit == InconclusiveLimitAction.AskUser)
+            {
+                result = await WorkflowAcceptanceIntervention.ResolveAsync(step, result,
+                    GetAvailableReturnSteps(), _answerQuestionsAsync, progress, cancellationToken);
+                results[^1] = result;
+                if (result.Error is not null)
+                {
+                    progress.ReportStepResult(result);
+                    string errorReason = $"驗收人工處理失敗：{result.Error.Message}";
+                    progress.Update(AppServerWorkflowStatus.Stopped, errorReason, step.Name, result.ThreadId,
+                        messageKind: AppServerWorkflowMessageKind.Error);
+                    return Finish(false, step.Name, results, threads, result.Error, errorReason);
+                }
+                var intervention = result.Intervention!;
+                if (intervention.Action == AcceptanceInterventionAction.Waive)
+                {
+                    progress.Update(AppServerWorkflowStatus.StepCompleted, $"使用者已豁免本次驗收：{intervention.Reason}",
+                        step.Name, result.ThreadId, result.Duration, AppServerWorkflowMessageKind.Warning);
+                    nextIndex++;
+                    return null;
+                }
+                if (intervention.Action is AcceptanceInterventionAction.RetryAcceptance or AcceptanceInterventionAction.ReturnToStep)
+                {
+                    retryFeedback = result;
+                    if (intervention.Action == AcceptanceInterventionAction.ReturnToStep)
+                    {
+                        nextIndex = indices[intervention.TargetStep!];
+                    }
+                    progress.Update(AppServerWorkflowStatus.Running,
+                        $"依使用者指示前往 {steps[nextIndex].Name}。", step.Name, result.ThreadId,
+                        messageKind: AppServerWorkflowMessageKind.Warning);
+                    return null;
+                }
+            }
+            string reason = result.Intervention is { Action: AcceptanceInterventionAction.Stop } stopped
+                ? $"使用者選擇停止流程。{stopped.Reason}"
+                : $"必要驗收項目仍無法判定，已達補查上限（{step.MaxInconclusiveRetries} 次）。";
+            progress.Update(AppServerWorkflowStatus.Stopped, $"{step.Name}：{reason}", step.Name, result.ThreadId,
+                messageKind: AppServerWorkflowMessageKind.Warning);
+            return Finish(false, step.Name, results, threads, stopReason: reason);
+        }
+
+        AppServerWorkflowResult? HandleNeedsRevision(AppServerAcceptanceStep step, AppServerWorkflowStepResult result)
+        {
+            if (result.FailureCount >= step.MaxFailures)
+            {
+                var error = new InvalidOperationException($"Acceptance step '{step.Name}' reached its failure limit ({step.MaxFailures}). Failures: {result.FailureCount}.");
+                string reason = $"驗收不通過，已達失敗上限（{step.MaxFailures} 次）。";
+                progress.Update(AppServerWorkflowStatus.Stopped, $"{step.Name}：{reason}", step.Name, result.ThreadId,
+                    messageKind: AppServerWorkflowMessageKind.Warning);
+                return Finish(false, step.Name, results, threads, error, reason, AppServerWorkflowMessageKind.Warning);
+            }
+
+            nextIndex = indices[step.RetryStep];
+            retryFeedback = result;
+            progress.Update(AppServerWorkflowStatus.NeedsRevision, $"{step.Name} 驗收不通過，返回 {step.RetryStep}（累計失敗 {result.FailureCount} 次）。", step.Name, result.ThreadId);
+            return null;
+        }
+
+        AppServerWorkflowResult? ResolveNextStep(AppServerWorkflowStep step, AppServerWorkflowStepResult result)
+        {
             try
             {
                 string? target = step.NextStep?.Invoke(CreateContext(results, threads));
@@ -289,7 +301,7 @@ public sealed class AppServerWorkflow
                 if (target is null)
                 {
                     nextIndex++;
-                    continue;
+                    return null;
                 }
                 if (!indices.TryGetValue(target, out int targetIndex))
                 {
@@ -297,6 +309,7 @@ public sealed class AppServerWorkflow
                 }
                 nextIndex = targetIndex;
                 progress.Update(AppServerWorkflowStatus.Running, $"由 {step.Name} 前往 {target}。", step.Name, result.ThreadId);
+                return null;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -309,6 +322,21 @@ public sealed class AppServerWorkflow
                 return Finish(false, step.Name, results, threads, ex, reason);
             }
         }
+
+        IReadOnlyList<string> GetAvailableReturnSteps()
+        {
+            var executedNames = results.Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
+            var returnSteps = steps.Take(nextIndex)
+                .Where(item => executedNames.Contains(item.Name))
+                .Where(item => item.Thread.Mode != AppServerThreadMode.Use || threads.ContainsKey(item.Thread.Key!))
+                .Select(item => item.Name).ToArray();
+            return Array.AsReadOnly(returnSteps);
+        }
+    }
+
+    private static AppServerWorkflowResult CompleteWorkflow(
+        List<AppServerWorkflowStepResult> results, Dictionary<string, string> threads, WorkflowProgressScope progress)
+    {
         var pendingAcceptances = results.Where(result => result.AcceptanceDecision is not null)
             .GroupBy(result => result.Name, StringComparer.Ordinal)
             .Select(group => group.Last())

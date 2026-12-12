@@ -4,16 +4,32 @@ using CodexClient.AppServer;
 using CodexClient.AppServer.Workflows;
 using CodexClient.Models;
 
-internal static class AcceptanceStepChecks
+internal sealed class AcceptanceStepChecks(string workspace)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    private int _passed;
 
     /// <summary>
     /// 驗證驗收步驟的修正、補查、次數上限與異常停止行為。
     /// </summary>
     internal static async Task<int> RunAsync(string workspace)
     {
-        int passed = 0;
+        var checks = new AcceptanceStepChecks(workspace);
+        await checks.CheckBasicAcceptanceAsync();
+        await checks.CheckFinalAcceptanceGuardAsync();
+        await checks.CheckRetryThreadsAsync();
+        await checks.CheckFailureLimitsAndSeverityAsync();
+        await checks.CheckInconclusiveResultsAsync();
+        await checks.CheckRequiredCriteriaAsync();
+        await checks.CheckRecheckLimitsAndPromptsAsync();
+        await checks.CheckExecutionFailuresAsync();
+        await checks.CheckConfigurationAsync();
+        return checks._passed;
+    }
+
+    private async Task CheckBasicAcceptanceAsync()
+    {
         await Check("simple acceptance step automatically supplies schema and continues on success", async () =>
         {
             var client = new Client();
@@ -39,6 +55,10 @@ internal static class AcceptanceStepChecks
             Assert(client.Prompts[2].Contains("Spec and code evidence") && client.Prompts[2].Contains("\"acceptanceStep\":\"Review\""));
             Assert(!client.Prompts[4].Contains("\"acceptanceStep\":\"Review\""));
         });
+    }
+
+    private async Task CheckFinalAcceptanceGuardAsync()
+    {
         await Check("final acceptance guard rejects a forward retry that bypasses reassessment", async () =>
         {
             var client = new Client { Assessment = (_, _) => Result(FindingSeverity.Error) };
@@ -88,6 +108,10 @@ internal static class AcceptanceStepChecks
             Assert(result.Succeeded && result.FailedStep is null && result.StopReason is null);
             Assert(result.Steps.Select(step => step.Name).SequenceEqual(["Implement", "Style"]));
         });
+    }
+
+    private async Task CheckRetryThreadsAsync()
+    {
         await Check("GetOrCreate shares A and B across C acceptance retries and resets between runs", async () =>
         {
             var client = new Client { Assessment = (_, count) => Result(count % 2 == 1 ? FindingSeverity.Error : null) };
@@ -146,6 +170,10 @@ internal static class AcceptanceStepChecks
             Assert(result.Steps.Count == 3 && result.Steps.Last().Accepted);
             Assert(client.Prompts[2].Contains("[initial:Implement]") && client.Prompts[2].Contains("Spec and code evidence"));
         });
+    }
+
+    private async Task CheckFailureLimitsAndSeverityAsync()
+    {
         await Check("third failed acceptance stops without a fourth implementation", async () =>
         {
             var client = new Client { Assessment = (_, _) => Result(FindingSeverity.Error) };
@@ -223,6 +251,10 @@ internal static class AcceptanceStepChecks
                 Assert(result.Steps[2].Name == (revision ? "Implement" : "Review"));
             }
         });
+    }
+
+    private async Task CheckInconclusiveResultsAsync()
+    {
         await Check("inconclusive and empty assessments stop after bounded rechecks without a product failure", async () =>
         {
             foreach (bool empty in new[] { false, true })
@@ -264,6 +296,10 @@ internal static class AcceptanceStepChecks
             Assert(result.Steps[3].AcceptanceDecision == AcceptanceDecision.Inconclusive);
             Assert(result.Steps.Last().FailureCount == 1 && result.Steps.Last().InconclusiveCount == 1);
         });
+    }
+
+    private async Task CheckRequiredCriteriaAsync()
+    {
         await Check("explicit required criteria allow optional unevaluated checks without rechecking", async () =>
         {
             var client = new Client { Assessment = (_, _) => Result() with { Checks = [.. Result().Checks,
@@ -363,6 +399,10 @@ internal static class AcceptanceStepChecks
                 .SequenceEqual(["Implement", "ReviewA", "ReviewB", "Implement", "ReviewA", "ReviewA", "ReviewB"]));
             Assert(result.Steps[4].AcceptanceDecision == AcceptanceDecision.Inconclusive);
         });
+    }
+
+    private async Task CheckRecheckLimitsAndPromptsAsync()
+    {
         await Check("zero rechecks restores immediate stopping", async () =>
         {
             var client = new Client { Assessment = (_, _) => Result() with { Checks = [] } };
@@ -419,6 +459,10 @@ internal static class AcceptanceStepChecks
             Assert(result.Steps.Count == 4 && result.Steps.Last().InconclusiveCount == 3);
             Assert(client.Prompts.Skip(1).All(prompt => prompt.Contains("SPEC-002")));
         });
+    }
+
+    private async Task CheckExecutionFailuresAsync()
+    {
         await Check("malformed data is an execution error rather than an acceptance failure", async () =>
         {
             var client = new Client { Malformed = true };
@@ -460,6 +504,10 @@ internal static class AcceptanceStepChecks
                 }).RunAsync();
             Assert(!result.Succeeded && result.Error is IOException && result.Steps.Last().FailureCount == 0);
         });
+    }
+
+    private async Task CheckConfigurationAsync()
+    {
         await Check("acceptance supports prompt factories and inherited execution options", async () =>
         {
             var client = new Client();
@@ -509,21 +557,21 @@ internal static class AcceptanceStepChecks
                 }
             }
         });
-        return passed;
+    }
 
-        /// <summary>
-        /// 以測試用戶端、測試工作區與回答處理建立工作流程。
-        /// </summary>
-        AppServerWorkflow Workflow(Client client) => new(client, workspace, (_, _) => Task.FromResult<IReadOnlyList<string>>([]));
-        /// <summary>
-        /// 執行測試案例，成功後累計通過數並輸出案例名稱。
-        /// </summary>
-        async Task Check(string name, Func<Task> action)
-        {
-            await action();
-            passed++;
-            Console.WriteLine($"PASS: acceptance step {name}");
-        }
+    /// <summary>
+    /// 以測試用戶端、測試工作區與回答處理建立工作流程。
+    /// </summary>
+    private AppServerWorkflow Workflow(Client client) => new(client, workspace, (_, _) => Task.FromResult<IReadOnlyList<string>>([]));
+
+    /// <summary>
+    /// 執行測試案例，成功後累計通過數並輸出案例名稱。
+    /// </summary>
+    private async Task Check(string name, Func<Task> action)
+    {
+        await action();
+        _passed++;
+        Console.WriteLine($"PASS: acceptance step {name}");
     }
 
     /// <summary>

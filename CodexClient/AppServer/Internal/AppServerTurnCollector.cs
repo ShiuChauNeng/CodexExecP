@@ -213,53 +213,68 @@ internal sealed class AppServerTurnCollector : IDisposable
         }
         ResetIdleTimeout();
         JsonElement parameters = notification.Params;
-        if (notification.Method == "item/completed" && parameters.TryGetProperty("item", out var completedItem))
+        switch (notification.Method)
         {
-            _items.Add(completedItem.Clone());
+            case "item/started":
+            case "item/completed":
+                if (parameters.TryGetProperty("item", out var item))
+                {
+                    CollectItem(item, notification.Method == "item/completed");
+                }
+                break;
+            case "error":
+                _logger.LogWarning("Codex reported an error event. Details: {Details}", parameters);
+                _errors.Add(parameters.Clone());
+                _publishDiagnostics(Snapshot());
+                break;
+            case "item/agentMessage/delta":
+                if (parameters.TryGetProperty("delta", out var delta))
+                {
+                    _response.Append(delta.GetString());
+                }
+                break;
+            case "turn/completed":
+                _completion.TrySetResult(parameters.GetProperty("turn").Clone());
+                break;
+        }
+    }
+
+    private void CollectItem(JsonElement item, bool completed)
+    {
+        if (completed)
+        {
+            _items.Add(item.Clone());
             _publishDiagnostics(Snapshot());
         }
-        if (notification.Method == "error")
+
+        if (!item.TryGetProperty("type", out var type))
         {
-            _logger.LogWarning("Codex reported an error event. Details: {Details}", parameters);
-            _errors.Add(parameters.Clone());
-            _publishDiagnostics(Snapshot());
+            return;
         }
 
-        if (notification.Method is "item/started" or "item/completed" &&
-            parameters.TryGetProperty("item", out var commandItem) &&
-            commandItem.TryGetProperty("type", out var commandType) &&
-            commandType.GetString() == "commandExecution")
+        switch (type.GetString())
         {
-            string? itemId = commandItem.TryGetProperty("id", out var id) ? id.GetString() : null;
-            if (notification.Method == "item/started")
-            {
-                _logger.LogInformation("Command started: {ItemId}, {Command}", itemId,
-                    commandItem.TryGetProperty("command", out var command) ? command.GetString() : null);
-            }
-            else
-            {
-                _logger.LogInformation("Command completed: {ItemId}, ExitCode: {ExitCode}", itemId,
-                    commandItem.TryGetProperty("exitCode", out var exitCode) ? exitCode.ToString() : null);
-            }
+            case "commandExecution":
+                LogCommand(item, completed);
+                break;
+            case "agentMessage" when completed && item.TryGetProperty("text", out var text):
+                _finalResponse = text.GetString();
+                break;
         }
+    }
 
-        if (notification.Method == "item/agentMessage/delta" && parameters.TryGetProperty("delta", out var delta))
+    private void LogCommand(JsonElement item, bool completed)
+    {
+        string? itemId = item.TryGetProperty("id", out var id) ? id.GetString() : null;
+        if (!completed)
         {
-            _response.Append(delta.GetString());
+            _logger.LogInformation("Command started: {ItemId}, {Command}", itemId,
+                item.TryGetProperty("command", out var command) ? command.GetString() : null);
         }
-
-        if (notification.Method == "item/completed" &&
-            parameters.TryGetProperty("item", out var item) &&
-            item.TryGetProperty("type", out var itemType) &&
-            itemType.GetString() == "agentMessage" &&
-            item.TryGetProperty("text", out var text))
+        else
         {
-            _finalResponse = text.GetString();
-        }
-
-        if (notification.Method == "turn/completed")
-        {
-            _completion.TrySetResult(parameters.GetProperty("turn").Clone());
+            _logger.LogInformation("Command completed: {ItemId}, ExitCode: {ExitCode}", itemId,
+                item.TryGetProperty("exitCode", out var exitCode) ? exitCode.ToString() : null);
         }
     }
 }

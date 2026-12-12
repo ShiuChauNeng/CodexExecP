@@ -182,39 +182,7 @@ public sealed class CodexExecRunner
             arguments.Add($"sandbox_workspace_write.network_access={(networkAccess ? "true" : "false")}");
         }
 
-        if (!string.IsNullOrWhiteSpace(options.Model))
-        {
-            arguments.Add("--model");
-            arguments.Add(options.Model);
-        }
-
-        if (options.ReasoningEffort is { } effort)
-        {
-            string value = effort switch
-            {
-                CodexReasoningEffort.Minimal => "minimal",
-                CodexReasoningEffort.Low => "low",
-                CodexReasoningEffort.Medium => "medium",
-                CodexReasoningEffort.High => "high",
-                CodexReasoningEffort.XHigh => "xhigh",
-                _ => throw new ArgumentOutOfRangeException(nameof(options.ReasoningEffort))
-            };
-
-            arguments.Add("-c");
-            arguments.Add($"model_reasoning_effort=\"{value}\"");
-        }
-
-        if (options.ServiceTier is { } tier)
-        {
-            string value = tier switch
-            {
-                CodexServiceTier.Standard => "default",
-                CodexServiceTier.Fast => "fast",
-                _ => throw new ArgumentOutOfRangeException(nameof(options.ServiceTier))
-            };
-            arguments.Add("-c");
-            arguments.Add($"service_tier=\"{value}\"");
-        }
+        ConfigureModelArguments(startInfo, options);
 
         if (options.SessionId is not null)
         {
@@ -233,6 +201,31 @@ public sealed class CodexExecRunner
         }
 
         arguments.Add("-");
+    }
+
+    private static void ConfigureModelArguments(ProcessStartInfo startInfo, ExecutionOptions options)
+    {
+        var arguments = startInfo.ArgumentList;
+        if (!string.IsNullOrWhiteSpace(options.Model))
+        {
+            arguments.Add("--model");
+            arguments.Add(options.Model);
+        }
+
+        if (options.ReasoningEffort is { } effort)
+        {
+            string value = CodexOptionMapper.ToValue(effort);
+
+            arguments.Add("-c");
+            arguments.Add($"model_reasoning_effort=\"{value}\"");
+        }
+
+        if (options.ServiceTier is { } tier)
+        {
+            string value = CodexOptionMapper.ToValue(tier);
+            arguments.Add("-c");
+            arguments.Add($"service_tier=\"{value}\"");
+        }
     }
 
     /// <summary>

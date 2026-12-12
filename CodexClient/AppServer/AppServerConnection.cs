@@ -226,62 +226,7 @@ internal sealed class AppServerConnection : IAsyncDisposable
                 }
 
                 using var document = JsonDocument.Parse(line);
-                JsonElement root = document.RootElement;
-
-                if (root.TryGetProperty("method", out var methodElement))
-                {
-                    string method = methodElement.GetString() ?? throw new JsonException("Method is null.");
-
-                    if (root.TryGetProperty("id", out var serverRequestId))
-                    {
-                        await SendAsync(new
-                        {
-                            id = serverRequestId.Clone(),
-                            error = new
-                            {
-                                code = -32601,
-                                message = "Server request is not supported by this client."
-                            }
-                        }, CancellationToken.None);
-                        continue;
-                    }
-
-                    JsonElement parameters = root.TryGetProperty("params", out var value) ? value.Clone() : default;
-
-                    NotificationReceived?.Invoke(new AppServerEvent(method, parameters));
-
-                    continue;
-                }
-
-                if (!root.TryGetProperty("id", out var responseId) || !responseId.TryGetInt64(out long id))
-                {
-                    continue;
-                }
-
-                TaskCompletionSource<JsonElement>? completion;
-
-                lock (_sync)
-                {
-                    _pending.TryGetValue(id, out completion);
-                }
-
-                if (completion is null)
-                {
-                    continue;
-                }
-
-                if (root.TryGetProperty("error", out var error))
-                {
-                    completion.TrySetException(new InvalidOperationException($"App Server request failed: {error}"));
-                }
-                else if (root.TryGetProperty("result", out var result))
-                {
-                    completion.TrySetResult(result.Clone());
-                }
-                else
-                {
-                    completion.TrySetException(new JsonException("Response has no result."));
-                }
+                await DispatchMessageAsync(document.RootElement);
             }
         }
         catch (Exception ex)
@@ -291,19 +236,89 @@ internal sealed class AppServerConnection : IAsyncDisposable
         finally
         {
             failure ??= new EndOfStreamException("App Server connection closed.");
-            lock (_sync)
-            {
-                _failure = failure;
-                foreach (var completion in _pending.Values)
-                {
-                    completion.TrySetException(failure);
-                }
-
-                _pending.Clear();
-            }
+            FailPendingRequests(failure);
         }
 
         throw failure;
+    }
+
+    private Task DispatchMessageAsync(JsonElement root)
+    {
+        if (!root.TryGetProperty("method", out var methodElement))
+        {
+            HandleResponse(root);
+            return Task.CompletedTask;
+        }
+
+        string method = methodElement.GetString() ?? throw new JsonException("Method is null.");
+
+        if (root.TryGetProperty("id", out var serverRequestId))
+        {
+            return RejectServerRequestAsync(serverRequestId);
+        }
+
+        JsonElement parameters = root.TryGetProperty("params", out var value) ? value.Clone() : default;
+
+        NotificationReceived?.Invoke(new AppServerEvent(method, parameters));
+        return Task.CompletedTask;
+    }
+
+    private Task RejectServerRequestAsync(JsonElement serverRequestId)
+        => SendAsync(new
+        {
+            id = serverRequestId.Clone(),
+            error = new
+            {
+                code = -32601,
+                message = "Server request is not supported by this client."
+            }
+        }, CancellationToken.None);
+
+    private void HandleResponse(JsonElement root)
+    {
+        if (!root.TryGetProperty("id", out var responseId) || !responseId.TryGetInt64(out long id))
+        {
+            return;
+        }
+
+        TaskCompletionSource<JsonElement>? completion;
+
+        lock (_sync)
+        {
+            _pending.TryGetValue(id, out completion);
+        }
+
+        if (completion is null)
+        {
+            return;
+        }
+
+        if (root.TryGetProperty("error", out var error))
+        {
+            completion.TrySetException(new InvalidOperationException($"App Server request failed: {error}"));
+        }
+        else if (root.TryGetProperty("result", out var result))
+        {
+            completion.TrySetResult(result.Clone());
+        }
+        else
+        {
+            completion.TrySetException(new JsonException("Response has no result."));
+        }
+    }
+
+    private void FailPendingRequests(Exception failure)
+    {
+        lock (_sync)
+        {
+            _failure = failure;
+            foreach (var completion in _pending.Values)
+            {
+                completion.TrySetException(failure);
+            }
+
+            _pending.Clear();
+        }
     }
 
     /// <summary>

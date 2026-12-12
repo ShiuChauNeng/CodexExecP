@@ -134,24 +134,11 @@ public sealed record AppServerOptions
 
         if (ReasoningEffort is { } effort)
         {
-            parameters["effort"] = effort switch
-            {
-                CodexReasoningEffort.Minimal => "minimal",
-                CodexReasoningEffort.Low => "low",
-                CodexReasoningEffort.Medium => "medium",
-                CodexReasoningEffort.High => "high",
-                CodexReasoningEffort.XHigh => "xhigh",
-                _ => throw new ArgumentOutOfRangeException(nameof(ReasoningEffort))
-            };
+            parameters["effort"] = CodexOptionMapper.ToValue(effort);
         }
         if (ServiceTier is { } tier)
         {
-            parameters["serviceTier"] = tier switch
-            {
-                CodexServiceTier.Standard => "default",
-                CodexServiceTier.Fast => "fast",
-                _ => throw new ArgumentOutOfRangeException(nameof(ServiceTier))
-            };
+            parameters["serviceTier"] = CodexOptionMapper.ToValue(tier);
         }
         return parameters;
     }
