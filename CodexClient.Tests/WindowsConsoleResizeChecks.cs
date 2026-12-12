@@ -52,7 +52,8 @@ internal static class WindowsConsoleResizeChecks
         Console.WriteLine("PASS: reading history suppresses heartbeat drawing, scrolling back resumes it and a new stage follows the cursor");
         Console.WriteLine("PASS: heartbeat returns from blank space at the bottom after resizing");
         Console.WriteLine("PASS: enlarged question output followed by shrinking preserves scrolling while the waiting cursor is visible");
-        return 6;
+        Console.WriteLine("PASS: Windows console input cancels without Enter and releases the reader for the next prompt");
+        return 7;
     }
 
     /// <summary>
@@ -179,12 +180,36 @@ internal static class WindowsConsoleResizeChecks
             Assert(Console.WindowTop == 0, "Heartbeat interrupted history after answering and shrinking.");
             ConsoleWorkflowOutput.WriteProgressLine(new object(), "Next stage after answering", null);
             Assert(IsCursorVisible(), "A new stage did not reveal output after answering and shrinking.");
+            stage = "cancel console input without Enter";
+            VerifyInputCancellationAsync().GetAwaiter().GetResult();
             File.WriteAllText(report, "PASS");
         }
         catch (Exception error)
         {
             File.WriteAllText(report, stage + Environment.NewLine + error);
             Environment.ExitCode = 1;
+        }
+    }
+
+    /// <summary>
+    /// 驗證實際主控台連續兩次未輸入即可取消，不讓舊讀取占用下一輪輸入。
+    /// </summary>
+    private static async Task VerifyInputCancellationAsync()
+    {
+        Assert(!Console.IsInputRedirected, "Expected native console input.");
+        var handler = new ConsoleWorkflowInputHandler { EnableNotifications = false };
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+            var read = handler.AnswerAsync(new("Input", "thread", "turn", "Test", ["Question"]), cancel.Token);
+            try
+            {
+                await read.WaitAsync(TimeSpan.FromSeconds(3));
+                throw new Exception("Input completed without cancellation.");
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested && read.IsCanceled)
+            {
+            }
         }
     }
 

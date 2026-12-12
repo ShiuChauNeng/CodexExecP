@@ -133,7 +133,7 @@ public sealed class ConsoleWorkflowInputHandler
         {
             cancellationToken.ThrowIfCancellationRequested();
             ConsoleWorkflowOutput.WriteAnswerPrompt("請輸入答案：");
-            answer = await Console.In.ReadLineAsync(cancellationToken)
+            answer = await ReadLineAsync(cancellationToken)
                 ?? (allowEmpty ? "" : throw new OperationCanceledException("使用者輸入已結束。"));
             if (decisionConfirmation)
             {
@@ -146,5 +146,17 @@ public sealed class ConsoleWorkflowInputHandler
         }
         while (!allowEmpty && string.IsNullOrWhiteSpace(answer) || decisionConfirmation && answer is not ("1" or "2"));
         return answer;
+    }
+
+    /// <summary>
+    /// Windows 主控台的同步讀取需要中斷底層 I/O，才能在未按 Enter 時取消。
+    /// </summary>
+    private static async Task<string?> ReadLineAsync(CancellationToken cancellationToken)
+    {
+        if (OperatingSystem.IsWindows() && cancellationToken.CanBeCanceled)
+        {
+            return await WindowsConsoleInput.ReadLineAsync(cancellationToken);
+        }
+        return await Console.In.ReadLineAsync(cancellationToken);
     }
 }

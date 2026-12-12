@@ -14,6 +14,7 @@ internal sealed class AppServerTurnCollector
     private readonly Func<string> _getStandardError;
     private readonly Action<AppServerTurnDiagnostics> _publishDiagnostics;
     private readonly object _sync = new();
+    private readonly List<(string TurnId, AppServerEvent Notification)> _earlyNotifications = [];
     private readonly List<JsonElement> _items = [];
     private readonly List<JsonElement> _errors = [];
     private readonly StringBuilder _response = new();
@@ -52,10 +53,19 @@ internal sealed class AppServerTurnCollector
     /// </summary>
     internal void SetTurnId(string turnId)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(turnId);
         lock (_sync)
         {
             TurnId = turnId;
             _publishDiagnostics(Snapshot());
+            foreach (var early in _earlyNotifications)
+            {
+                if (early.TurnId == turnId)
+                {
+                    Collect(early.Notification);
+                }
+            }
+            _earlyNotifications.Clear();
         }
     }
 
@@ -72,33 +82,70 @@ internal sealed class AppServerTurnCollector
     }
 
     /// <summary>
-    /// 處理目前 thread 的通知，累積回覆、診斷與回合完成結果。
+    /// 依 thread 與 turn 隔離通知。啟動回應抵達前先保存通知，確認回合後依序處理。
     /// </summary>
     internal void HandleNotification(AppServerEvent notification)
     {
         JsonElement parameters = notification.Params;
         if (parameters.ValueKind != JsonValueKind.Object || !parameters.TryGetProperty("threadId", out var threadValue) ||
-            threadValue.GetString() != _threadId)
+            threadValue.ValueKind != JsonValueKind.String || threadValue.GetString() != _threadId)
         {
             return;
         }
 
+        if (notification.Method is not ("item/started" or "item/completed" or "item/agentMessage/delta" or "error" or "turn/completed"))
+        {
+            return;
+        }
+        JsonElement id;
+        if (notification.Method == "turn/completed")
+        {
+            if (!parameters.TryGetProperty("turn", out var turn) || turn.ValueKind != JsonValueKind.Object ||
+                !turn.TryGetProperty("id", out id) || id.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(id.GetString()))
+            {
+                _completion.TrySetException(new JsonException("Completed Turn ID is missing."));
+                return;
+            }
+        }
+        else if (!parameters.TryGetProperty("turnId", out id) || id.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(id.GetString()))
+        {
+            return;
+        }
+
+        string turnId = id.GetString()!;
+        lock (_sync)
+        {
+            if (TurnId is null)
+            {
+                _earlyNotifications.Add((turnId, new AppServerEvent(notification.Method, parameters.Clone())));
+            }
+            else if (turnId == TurnId)
+            {
+                Collect(notification);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 在同步鎖內處理已確認屬於本回合的通知，完成後不再修改回覆與診斷。
+    /// </summary>
+    private void Collect(AppServerEvent notification)
+    {
+        if (Completion.IsCompleted)
+        {
+            return;
+        }
+        JsonElement parameters = notification.Params;
         if (notification.Method == "item/completed" && parameters.TryGetProperty("item", out var completedItem))
         {
-            lock (_sync)
-            {
-                _items.Add(completedItem.Clone());
-                _publishDiagnostics(Snapshot());
-            }
+            _items.Add(completedItem.Clone());
+            _publishDiagnostics(Snapshot());
         }
         if (notification.Method == "error")
         {
             _logger.LogWarning("Codex reported an error event. Details: {Details}", parameters);
-            lock (_sync)
-            {
-                _errors.Add(parameters.Clone());
-                _publishDiagnostics(Snapshot());
-            }
+            _errors.Add(parameters.Clone());
+            _publishDiagnostics(Snapshot());
         }
 
         if (notification.Method is "item/started" or "item/completed" &&
