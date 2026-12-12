@@ -197,6 +197,32 @@ await CheckAsync("transport cancellation closes the client and preserves partial
     try { await client.StartThreadAsync(workspace); throw new Exception("Expected disposed client."); }
     catch (ObjectDisposedException) { }
 });
+await CheckAsync("unidentified completion timeout closes the client and preserves diagnostics", async () =>
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    await using var client = new CodexAppServerClient(Environment.ProcessPath!)
+    {
+        MissingIdTimeout = TimeSpan.FromMilliseconds(100)
+    };
+    await client.StartAsync("missing-id-test", deadline.Token);
+    try
+    {
+        await client.RunTurnAsync("thread", "[missing-id]", cancellationToken: deadline.Token);
+        throw new Exception("Expected an unidentified completion timeout.");
+    }
+    catch (TimeoutException)
+    {
+        Assert(client.IsDisposed && client.LastTurnDiagnostics?.CompletedItems.Count == 1);
+    }
+    try
+    {
+        await client.StartThreadAsync(workspace, cancellationToken: deadline.Token);
+        throw new Exception("Expected disposed client.");
+    }
+    catch (ObjectDisposedException)
+    {
+    }
+});
 await CheckAsync("cleanup returns within its deadline even when a notification blocks stdout", async () =>
 {
     await using var connection = new AppServerConnection(Environment.ProcessPath!);
@@ -223,8 +249,19 @@ await CheckAsync("cleanup returns within its deadline even when a notification b
     {
         release.TrySetResult();
     }
-    await connection.Completion.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-    Assert(connection.Completion.IsCompleted);
+    try
+    {
+        await connection.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+        throw new Exception("Expected stdout cancellation or EOF after cleanup.");
+    }
+    catch (OperationCanceledException) when (connection.Completion.IsCanceled)
+    {
+        // 逾時後讀取已取消。
+    }
+    catch (EndOfStreamException)
+    {
+        // 程序已結束，讀取可能先收到 EOF。
+    }
 });
 passed += await AppServerTurnCollectorChecks.RunAsync();
 passed += await NetworkAccessChecks.RunAsync(workspace);
@@ -320,7 +357,14 @@ static async Task ServeAsync()
                 var turn = new { id = "1", status = "completed" };
                 Send(new { id, result = new { turn } });
                 Notify("item/completed", new { threadId = "thread", turnId = "1", item = new { type = "commandExecution", status = "failed", exitCode = 1 } });
-                if (root.GetProperty("params").GetProperty("input")[0].GetProperty("text").GetString()!.Contains("hang"))
+                string input = root.GetProperty("params").GetProperty("input")[0].GetProperty("text").GetString()!;
+                if (input == "[missing-id]")
+                {
+                    Notify("turn/completed", new { threadId = "thread", turn = new { status = "completed" } });
+                    await Task.Delay(Timeout.Infinite);
+                    return;
+                }
+                if (input.Contains("hang"))
                 {
                     await Task.Delay(Timeout.Infinite);
                     return;
@@ -328,7 +372,6 @@ static async Task ServeAsync()
                 Notify("error", new { threadId = "thread", turnId = "1", message = "recovered error", willRetry = true });
                 Notify("item/completed", new { threadId = "thread", turnId = "1", item = new { type = "commandExecution", status = "completed", exitCode = 0 } });
                 string response = Reply().Response;
-                string input = root.GetProperty("params").GetProperty("input")[0].GetProperty("text").GetString()!;
                 if (input.Contains("[request-log-question]"))
                 {
                     response = Reply("needs_input").Response;

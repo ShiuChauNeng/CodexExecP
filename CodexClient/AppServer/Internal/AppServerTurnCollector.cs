@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -7,8 +8,12 @@ namespace CodexClient.AppServer.Internal;
 /// <summary>
 /// 收集單一回合的通知、回答與診斷；不啟動請求、不取消或釋放連線。
 /// </summary>
-internal sealed class AppServerTurnCollector
+internal sealed class AppServerTurnCollector : IDisposable
 {
+    private readonly TimeSpan _missingIdTimeout;
+    private Timer? _missingIdTimer;
+    private long _lastActivity;
+    private bool _disposed;
     private readonly string _threadId;
     private readonly ILogger _logger;
     private readonly Func<string> _getStandardError;
@@ -40,8 +45,9 @@ internal sealed class AppServerTurnCollector
     /// 建立本次回合專用的收集器，沿用用戶端的記錄器及診斷發布方式。
     /// </summary>
     internal AppServerTurnCollector(string threadId, ILogger logger, Func<string> getStandardError,
-        Action<AppServerTurnDiagnostics> publishDiagnostics)
+        Action<AppServerTurnDiagnostics> publishDiagnostics, TimeSpan? missingIdTimeout = null)
     {
+        _missingIdTimeout = missingIdTimeout ?? TimeSpan.FromMinutes(5);
         _threadId = threadId;
         _logger = logger;
         _getStandardError = getStandardError;
@@ -66,6 +72,7 @@ internal sealed class AppServerTurnCollector
                 }
             }
             _earlyNotifications.Clear();
+            ResetIdleTimeout();
         }
     }
 
@@ -93,17 +100,13 @@ internal sealed class AppServerTurnCollector
             return;
         }
 
-        if (notification.Method is not ("item/started" or "item/completed" or "item/agentMessage/delta" or "error" or "turn/completed"))
-        {
-            return;
-        }
         JsonElement id;
         if (notification.Method == "turn/completed")
         {
             if (!parameters.TryGetProperty("turn", out var turn) || turn.ValueKind != JsonValueKind.Object ||
                 !turn.TryGetProperty("id", out id) || id.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(id.GetString()))
             {
-                _completion.TrySetException(new JsonException("Completed Turn ID is missing."));
+                WatchForValidCompletion();
                 return;
             }
         }
@@ -115,6 +118,15 @@ internal sealed class AppServerTurnCollector
         string turnId = id.GetString()!;
         lock (_sync)
         {
+            // 其他同回合通知（例如命令輸出）只更新活動時間，不保存內容。
+            if (notification.Method is not ("item/started" or "item/completed" or "item/agentMessage/delta" or "error" or "turn/completed"))
+            {
+                if (turnId == TurnId)
+                {
+                    ResetIdleTimeout();
+                }
+                return;
+            }
             if (TurnId is null)
             {
                 _earlyNotifications.Add((turnId, new AppServerEvent(notification.Method, parameters.Clone())));
@@ -127,6 +139,70 @@ internal sealed class AppServerTurnCollector
     }
 
     /// <summary>
+    /// 無法歸屬的完成通知只啟動閒置逾時，重複異常通知不延長等待。
+    /// </summary>
+    private void WatchForValidCompletion()
+    {
+        lock (_sync)
+        {
+            if (_disposed || Completion.IsCompleted || _missingIdTimer is not null)
+            {
+                return;
+            }
+            _logger.LogWarning("Ignoring turn/completed without a valid turn ID on thread {ThreadId}", _threadId);
+            _missingIdTimer = new Timer(_ => CheckIdleTimeout(), null, Timeout.Infinite, Timeout.Infinite);
+            ResetIdleTimeout();
+        }
+    }
+
+    /// <summary>
+    /// 在同步鎖內更新已確認回合的最後活動時間。
+    /// </summary>
+    private void ResetIdleTimeout()
+    {
+        if (_missingIdTimer is null || TurnId is null || Completion.IsCompleted)
+        {
+            return;
+        }
+        _lastActivity = Stopwatch.GetTimestamp();
+        _missingIdTimer.Change(_missingIdTimeout, Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>
+    /// 重新核對閒置時間，避免已排入佇列的舊回呼誤判逾時。
+    /// </summary>
+    internal void CheckIdleTimeout()
+    {
+        lock (_sync)
+        {
+            if (_missingIdTimer is null || TurnId is null || Completion.IsCompleted)
+            {
+                return;
+            }
+            TimeSpan remaining = _missingIdTimeout - Stopwatch.GetElapsedTime(_lastActivity);
+            if (remaining > TimeSpan.Zero)
+            {
+                _missingIdTimer.Change(TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds)), Timeout.InfiniteTimeSpan);
+                return;
+            }
+            _completion.TrySetException(new TimeoutException("No matching Turn completion after a notification without a Turn ID."));
+        }
+    }
+
+    /// <summary>
+    /// 回合結束或取消後停止監看異常通知。
+    /// </summary>
+    public void Dispose()
+    {
+        lock (_sync)
+        {
+            _disposed = true;
+            _missingIdTimer?.Dispose();
+            _missingIdTimer = null;
+        }
+    }
+
+    /// <summary>
     /// 在同步鎖內處理已確認屬於本回合的通知，完成後不再修改回覆與診斷。
     /// </summary>
     private void Collect(AppServerEvent notification)
@@ -135,6 +211,7 @@ internal sealed class AppServerTurnCollector
         {
             return;
         }
+        ResetIdleTimeout();
         JsonElement parameters = notification.Params;
         if (notification.Method == "item/completed" && parameters.TryGetProperty("item", out var completedItem))
         {

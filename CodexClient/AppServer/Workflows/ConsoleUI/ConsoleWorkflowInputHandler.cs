@@ -151,9 +151,9 @@ public sealed class ConsoleWorkflowInputHandler
     /// <summary>
     /// Windows 主控台的同步讀取需要中斷底層 I/O，才能在未按 Enter 時取消。
     /// </summary>
-    private static async Task<string?> ReadLineAsync(CancellationToken cancellationToken)
+    public static async Task<string?> ReadLineAsync(CancellationToken cancellationToken = default)
     {
-        if (OperatingSystem.IsWindows() && cancellationToken.CanBeCanceled)
+        if (OperatingSystem.IsWindows() && (cancellationToken.CanBeCanceled || !Console.IsInputRedirected))
         {
             return await WindowsConsoleInput.ReadLineAsync(cancellationToken);
         }

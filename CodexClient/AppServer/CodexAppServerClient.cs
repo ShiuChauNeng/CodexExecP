@@ -39,6 +39,13 @@ public sealed class CodexAppServerClient : IAsyncDisposable, IAppServerClient
     private bool _initialized;
     private int _disposed;
 
+    /// <summary>
+    /// 用戶端是否已開始釋放，無法再啟動新回合。
+    /// </summary>
+    public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    internal TimeSpan? MissingIdTimeout { get; init; }
+
 
     // Constructors
     /// <summary>
@@ -159,8 +166,8 @@ public sealed class CodexAppServerClient : IAsyncDisposable, IAppServerClient
 
         await _turnLock.WaitAsync(cancellationToken);
         using var logScope = _logger.BeginScope("ThreadId: {ThreadId}", threadId);
-        var collector = new AppServerTurnCollector(threadId, _logger, () => StandardError,
-            diagnostics => LastTurnDiagnostics = diagnostics);
+        using var collector = new AppServerTurnCollector(threadId, _logger, () => StandardError,
+            diagnostics => LastTurnDiagnostics = diagnostics, MissingIdTimeout);
         LastTurnDiagnostics = null;
         try
         {
@@ -223,6 +230,12 @@ public sealed class CodexAppServerClient : IAsyncDisposable, IAppServerClient
             _logger.LogWarning("Codex execution interrupted. Reason: {Reason}, TurnId: {TurnId}", "Cancelled", collector.TurnId);
             // 第一版不支援中斷後繼續重用相同連線。
             // 直接關閉 Process，避免背景 Turn 繼續執行。
+            await DisposeAsync();
+            throw;
+        }
+        catch (TimeoutException ex) when (collector.Completion.Exception?.InnerException == ex)
+        {
+            _logger.LogError(ex, "Codex turn completion timed out. TurnId: {TurnId}", collector.TurnId);
             await DisposeAsync();
             throw;
         }

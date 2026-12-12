@@ -116,8 +116,12 @@ try
 
     stopwatch.Stop();
 
-    Console.Write("是否進入討論環節？[Y/N] ");
-    string? discussionChoice = (await Console.In.ReadLineAsync())?.Trim();
+    string? discussionChoice = null;
+    if (!client.IsDisposed)
+    {
+        Console.Write("是否進入討論環節？[Y/N] ");
+        discussionChoice = (await ConsoleWorkflowInputHandler.ReadLineAsync())?.Trim();
+    }
     if (string.Equals(discussionChoice, "Y", StringComparison.OrdinalIgnoreCase))
     {
         var discussionWorkflow = new AppServerWorkflow(client, workspaceRoot, handler.AnswerAsync,

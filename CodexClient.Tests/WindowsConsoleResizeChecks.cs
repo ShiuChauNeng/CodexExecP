@@ -53,7 +53,19 @@ internal static class WindowsConsoleResizeChecks
         Console.WriteLine("PASS: heartbeat returns from blank space at the bottom after resizing");
         Console.WriteLine("PASS: enlarged question output followed by shrinking preserves scrolling while the waiting cursor is visible");
         Console.WriteLine("PASS: Windows console input cancels without Enter and releases the reader for the next prompt");
-        return 7;
+        int attempts = 0;
+        WindowsConsoleInput.CancelPendingRead(() => ++attempts < 3 ? 1168 : 0);
+        Assert(attempts == 3, "Cancellation should stop on success.");
+        attempts = 0;
+        WindowsConsoleInput.CancelPendingRead(() => { attempts++; return 5; });
+        Assert(attempts == 1, "Access denied should not be retried.");
+        attempts = 0;
+        WindowsConsoleInput.CancelPendingRead(() => { attempts++; return 1168; });
+        Assert(attempts == 10, "Cancellation retries must be bounded.");
+        Console.WriteLine("PASS: native input cancellation stops on success, permanent failure or retry limit");
+        Console.WriteLine("PASS: discussion prompt cannot compete with an active workflow input");
+        Console.WriteLine("PASS: discussion input can start immediately after workflow input cancellation");
+        return 10;
     }
 
     /// <summary>
@@ -202,6 +214,31 @@ internal static class WindowsConsoleResizeChecks
         {
             using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
             var read = handler.AnswerAsync(new("Input", "thread", "turn", "Test", ["Question"]), cancel.Token);
+            if (attempt == 0)
+            {
+                try
+                {
+                    await ConsoleWorkflowInputHandler.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(2));
+                    throw new Exception("Expected the discussion prompt to reject overlapping input.");
+                }
+                catch (IOException ex) when (ex.Message.Contains("上一次主控台輸入"))
+                {
+                }
+                cancel.Cancel();
+                using var next = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                var discussion = ConsoleWorkflowInputHandler.ReadLineAsync(next.Token);
+                await Task.Delay(1200);
+                Assert(!discussion.IsCompleted, "Discussion input should be waiting for its own answer.");
+                next.Cancel();
+                try
+                {
+                    await discussion.WaitAsync(TimeSpan.FromSeconds(3));
+                    throw new Exception("Discussion input completed without cancellation.");
+                }
+                catch (OperationCanceledException) when (discussion.IsCanceled)
+                {
+                }
+            }
             try
             {
                 await read.WaitAsync(TimeSpan.FromSeconds(3));

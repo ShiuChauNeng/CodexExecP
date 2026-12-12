@@ -362,7 +362,7 @@ internal sealed class AppServerConnection : IAsyncDisposable
     }
 
     /// <summary>
-    /// 終止程序並等待輸出讀取結束，逾時後停止等待並釋放資源。
+    /// 終止程序並等待輸出讀取結束，逾時後在背景完成清理。
     /// </summary>
     private async Task CleanupAsync(CancellationToken deadline)
     {
@@ -422,16 +422,45 @@ internal sealed class AppServerConnection : IAsyncDisposable
         }
         finally
         {
-            if (deadline.IsCancellationRequested)
+            if (_readTask is { IsCompleted: false } || _errorTask is { IsCompleted: false })
             {
+                // DisposeAsync 已限制呼叫端的等待時間，讀取工作結束前仍須保留連線資源。
                 _readerCancellation.Cancel();
-                ObserveFailure(_readTask);
-                ObserveFailure(_errorTask);
+                await WaitForReaderShutdownAsync(_readTask);
+                await WaitForReaderShutdownAsync(_errorTask);
             }
             _readerCancellation.Dispose();
             _process.Dispose();
             _writeLock.Dispose();
             _logger.LogInformation("Codex App Server cleanup finished. ElapsedMilliseconds: {ElapsedMilliseconds}", total.ElapsedMilliseconds);
+        }
+    }
+
+    /// <summary>
+    /// 等待已取消的讀取工作結束，記錄非預期錯誤並繼續清理。
+    /// </summary>
+    private async Task WaitForReaderShutdownAsync(Task? reader)
+    {
+        if (reader is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await reader;
+        }
+        catch (OperationCanceledException) when (reader.IsCanceled)
+        {
+            // 已取消讀取。
+        }
+        catch (EndOfStreamException)
+        {
+            // 程序結束時輸出串流已關閉。
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Codex App Server reader failed during cleanup");
         }
     }
 

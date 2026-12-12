@@ -64,7 +64,50 @@ internal static class AppServerTurnCollectorChecks
         var next = new AppServerTurnCollector("thread", NullLogger.Instance, () => "", _ => { });
         Assert(next.Response == "" && !next.Completion.IsCompleted && next.Snapshot().CompletedItems.Count == 0);
         Console.WriteLine("PASS: complete agent messages take precedence over deltas and the next collector starts empty");
-        return 4;
+        using var malformed = new AppServerTurnCollector("thread", NullLogger.Instance, () => "", _ => { });
+        Notify(malformed, "turn/completed", new { threadId = "thread", turn = new { status = "failed" } });
+        malformed.SetTurnId("current");
+        Notify(malformed, "turn/completed", new { threadId = "thread", turn = new { id = " " } });
+        Notify(malformed, "item/agentMessage/delta", new { threadId = "thread", turnId = "current", delta = "active" });
+        malformed.CheckIdleTimeout();
+        Assert(!malformed.Completion.IsCompleted);
+        Console.WriteLine("PASS: a queued timeout callback rechecks current turn activity");
+        Notify(malformed, "turn/completed", new { threadId = "thread", turn = new { id = "current", status = "completed" } });
+        Assert(malformed.Completion.IsCompletedSuccessfully);
+        Console.WriteLine("PASS: unidentified completions before and after turn/start do not fail the current turn");
+
+        using var idle = new AppServerTurnCollector("thread", NullLogger.Instance, () => "", _ => { }, TimeSpan.FromMilliseconds(100));
+        Notify(idle, "turn/completed", new { threadId = "thread" });
+        idle.SetTurnId("current");
+        try
+        {
+            await idle.Completion.WaitAsync(TimeSpan.FromSeconds(3));
+            throw new Exception("Expected an idle timeout.");
+        }
+        catch (TimeoutException) when (idle.Completion.IsFaulted)
+        {
+            Console.WriteLine("PASS: a missing Turn ID without a valid completion cannot hang indefinitely");
+        }
+        using var progress = new AppServerTurnCollector("thread", NullLogger.Instance, () => "", _ => { }, TimeSpan.FromMilliseconds(600));
+        progress.SetTurnId("current");
+        Notify(progress, "turn/completed", new { threadId = "thread" });
+        for (int i = 0; i < 5; i++)
+        {
+            await Task.Delay(160);
+            Notify(progress, "item/commandExecution/outputDelta", new { threadId = "thread", turnId = "current", delta = "build" });
+        }
+        progress.CheckIdleTimeout();
+        Assert(!progress.Completion.IsCompleted && progress.Response == "" && progress.Snapshot().CompletedItems.Count == 0);
+        for (int i = 0; i < 5; i++)
+        {
+            await Task.Delay(160);
+            Notify(progress, "item/commandExecution/outputDelta", new { threadId = "thread", turnId = "old" });
+            Notify(progress, "item/commandExecution/outputDelta", new { threadId = "other", turnId = "current" });
+        }
+        progress.CheckIdleTimeout();
+        Assert(progress.Completion.Exception?.InnerException is TimeoutException);
+        Console.WriteLine("PASS: only matching command output extends the idle deadline without changing the response");
+        return 8;
     }
 
     /// <summary>
