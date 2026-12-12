@@ -112,66 +112,83 @@ public sealed class CodexTaskRunner(IAppServerClient client)
                 throw new InvalidOperationException($"Turn {turn.TurnId} ended with status {turn.Status}: {turn.Error ?? turn.Response}");
             }
 
-            Reply reply = JsonSerializer.Deserialize<Reply>(turn.Response, JsonOptions) ?? throw new JsonException("Task response is missing.");
-            if (string.IsNullOrWhiteSpace(reply.Message) || reply.Questions is null || reply.Issues is null ||
-                reply.Questions.Any(string.IsNullOrWhiteSpace) || reply.Issues.Any(string.IsNullOrWhiteSpace) ||
-                reply.Data.ValueKind == JsonValueKind.Undefined)
-            {
-                throw new JsonException("Task response requires message, questions, issues and data.");
-            }
-            if ((reply.State != "completed" || dataSchema is null) && reply.Data.ValueKind != JsonValueKind.Null)
-            {
-                throw new JsonException("Task data must be null unless a completed task requested object data.");
-            }
-
+            Reply reply = ParseReply(turn.Response, dataSchema);
             switch (reply.State)
             {
                 case "needs_input":
-                    if (reply.Questions.Length == 0)
-                    {
-                        throw new JsonException("needs_input requires at least one question.");
-                    }
-
-                    var request = new TaskInputRequest(threadId, turn.TurnId, reply.Message, Array.AsReadOnly(reply.Questions));
-                    IReadOnlyList<string> answers = await answerQuestionsAsync(request, cancellationToken).WaitAsync(cancellationToken);
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (answers is null || answers.Count != reply.Questions.Length || answers.Any(string.IsNullOrWhiteSpace))
-                    {
-                        throw new ArgumentException("Provide one nonempty answer for each question.", nameof(answerQuestionsAsync));
-                    }
-
-                    input = "使用者回答如下，請繼續原任務：\n" + JsonSerializer.Serialize(reply.Questions.Select((question, index) => new { question, answer = answers[index] }), JsonOptions);
+                    input = await RequestAnswersAsync(threadId, turn.TurnId, reply, answerQuestionsAsync, cancellationToken);
                     continue;
 
                 case "completed":
-                    if (reply.Questions.Length != 0)
-                    {
-                        throw new JsonException("completed must not contain pending questions.");
-                    }
-
-                    if (dataSchema is not null && reply.Data.ValueKind != JsonValueKind.Object)
-                    {
-                        throw new JsonException("Completed task requires object data.");
-                    }
-
-                    return new TaskRunResult(threadId, turn.TurnId, reply.Message)
-                    {
-                        Data = reply.Data.ValueKind == JsonValueKind.Null ? null : reply.Data.Clone(),
-                        Issues = Array.AsReadOnly(reply.Issues),
-                        Diagnostics = Array.AsReadOnly(diagnostics.ToArray())
-                    };
+                    return CreateCompletedResult(threadId, turn.TurnId, reply, diagnostics);
 
                 case "failed":
-                    if (reply.Questions.Length != 0)
-                    {
-                        throw new JsonException("failed must not contain pending questions.");
-                    }
                     throw new InvalidOperationException($"Task failed in turn {turn.TurnId}: {reply.Message}");
 
                 default:
                     throw new JsonException($"Unknown task state: {reply.State}");
             }
         }
+    }
+
+    private static Reply ParseReply(string response, JsonElement? dataSchema)
+    {
+        Reply reply = JsonSerializer.Deserialize<Reply>(response, JsonOptions) ?? throw new JsonException("Task response is missing.");
+        ValidateReply(reply, dataSchema);
+        return reply;
+    }
+
+    private static void ValidateReply(Reply reply, JsonElement? dataSchema)
+    {
+        if (string.IsNullOrWhiteSpace(reply.Message) || reply.Questions is null || reply.Issues is null ||
+            reply.Questions.Any(string.IsNullOrWhiteSpace) || reply.Issues.Any(string.IsNullOrWhiteSpace) ||
+            reply.Data.ValueKind == JsonValueKind.Undefined)
+        {
+            throw new JsonException("Task response requires message, questions, issues and data.");
+        }
+        if ((reply.State != "completed" || dataSchema is null) && reply.Data.ValueKind != JsonValueKind.Null)
+        {
+            throw new JsonException("Task data must be null unless a completed task requested object data.");
+        }
+
+        switch (reply.State)
+        {
+            case "needs_input" when reply.Questions.Length == 0:
+                throw new JsonException("needs_input requires at least one question.");
+            case "completed" when reply.Questions.Length != 0:
+                throw new JsonException("completed must not contain pending questions.");
+            case "completed" when dataSchema is not null && reply.Data.ValueKind != JsonValueKind.Object:
+                throw new JsonException("Completed task requires object data.");
+            case "failed" when reply.Questions.Length != 0:
+                throw new JsonException("failed must not contain pending questions.");
+        }
+    }
+
+    private static async Task<string> RequestAnswersAsync(string threadId, string turnId, Reply reply,
+        Func<TaskInputRequest, CancellationToken, Task<IReadOnlyList<string>>> answerQuestionsAsync,
+        CancellationToken cancellationToken)
+    {
+        var questions = reply.Questions!;
+        var request = new TaskInputRequest(threadId, turnId, reply.Message!, Array.AsReadOnly(questions));
+        IReadOnlyList<string> answers = await answerQuestionsAsync(request, cancellationToken).WaitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (answers is null || answers.Count != questions.Length || answers.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new ArgumentException("Provide one nonempty answer for each question.", nameof(answerQuestionsAsync));
+        }
+
+        return "使用者回答如下，請繼續原任務：\n" + JsonSerializer.Serialize(questions.Select((question, index) => new { question, answer = answers[index] }), JsonOptions);
+    }
+
+    private static TaskRunResult CreateCompletedResult(string threadId, string turnId, Reply reply,
+        List<AppServerTurnDiagnostics> diagnostics)
+    {
+        return new TaskRunResult(threadId, turnId, reply.Message!)
+        {
+            Data = reply.Data.ValueKind == JsonValueKind.Null ? null : reply.Data.Clone(),
+            Issues = Array.AsReadOnly(reply.Issues!),
+            Diagnostics = Array.AsReadOnly(diagnostics.ToArray())
+        };
     }
 
     /// <summary>

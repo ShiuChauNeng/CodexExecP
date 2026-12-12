@@ -58,8 +58,8 @@ internal sealed class AppServerConnection : IAsyncDisposable
     public AppServerConnection(string? executablePath = null, ILogger? logger = null)
     {
         _logger = logger ?? NullLogger.Instance;
-        string codexPath = CodexExecutableResolver.Resolve(executablePath);
-        var startInfo = CodexProcessStartInfoFactory.Create(codexPath);
+        string codexPath = CodexProcessFactory.ResolveExecutable(executablePath);
+        var startInfo = CodexProcessFactory.CreateStartInfo(codexPath);
         startInfo.ArgumentList.Add("app-server");
         _process = new Process
         {

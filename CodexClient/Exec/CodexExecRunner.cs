@@ -24,7 +24,7 @@ public sealed class CodexExecRunner
     public CodexExecRunner(ILogger logger, string? executablePath = null)
     {
         _logger = logger;
-        _codexPath = CodexExecutableResolver.Resolve(executablePath);
+        _codexPath = CodexProcessFactory.ResolveExecutable(executablePath);
     }
 
 
@@ -50,7 +50,7 @@ public sealed class CodexExecRunner
             throw new DirectoryNotFoundException(workspaceRoot);
         }
 
-        var startInfo = CodexProcessStartInfoFactory.Create(_codexPath, workspaceRoot);
+        var startInfo = CodexProcessFactory.CreateStartInfo(_codexPath, workspaceRoot);
         ConfigureArguments(startInfo, options);
 
         using var executionSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

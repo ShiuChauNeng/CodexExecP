@@ -1,12 +1,14 @@
-﻿
+﻿using System.Diagnostics;
+using System.Text;
+
 namespace CodexClient.Internal;
 
-internal static class CodexExecutableResolver
+internal static class CodexProcessFactory
 {
     /// <summary>
     /// 驗證指定的 Codex 執行檔路徑；未指定時搜尋 PATH 中的執行檔。
     /// </summary>
-    public static string Resolve(string? executablePath = null)
+    public static string ResolveExecutable(string? executablePath = null)
     {
         if (executablePath is not null)
         {
@@ -44,5 +46,31 @@ internal static class CodexExecutableResolver
         }
 
         throw new FileNotFoundException("找不到 Codex。請確認已安裝並將執行檔目錄加入 PATH，" + "或透過 executablePath 指定完整路徑。");
+    }
+
+    /// <summary>
+    /// 建立重新導向標準輸入、輸出與錯誤的 UTF-8 程序啟動設定。
+    /// </summary>
+    public static ProcessStartInfo CreateStartInfo(string executablePath, string? workingDirectory = null)
+    {
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = executablePath,
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(false),
+            StandardOutputEncoding = new UTF8Encoding(false),
+            StandardErrorEncoding = new UTF8Encoding(false),
+            CreateNoWindow = true
+        };
+
+        if (workingDirectory is not null)
+        {
+            startInfo.WorkingDirectory = workingDirectory;
+        }
+
+        return startInfo;
     }
 }

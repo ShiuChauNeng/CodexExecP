@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using CodexClient.Acceptance;
 using CodexClient.AppServer.Workflows.Internal;
 
@@ -167,25 +166,19 @@ public sealed class AppServerWorkflow
     /// </summary>
     private async Task<AppServerWorkflowResult> RunStepsAsync(AppServerWorkflowStep[] steps, WorkflowProgressScope progress, CancellationToken cancellationToken)
     {
-        var results = new List<AppServerWorkflowStepResult>();
-        var threads = new Dictionary<string, string>(StringComparer.Ordinal);
+        var state = new WorkflowRunState(steps);
         var acceptanceTracker = new WorkflowAcceptanceTracker(steps);
-        var indices = steps.Select((step, index) => (step.Name, index)).ToDictionary(pair => pair.Name, pair => pair.index, StringComparer.Ordinal);
-
-        int nextIndex = 0;
-        AppServerWorkflowStepResult? retryFeedback = null;
-        while (nextIndex < steps.Length)
+        while (state.HasNextStep)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var step = steps[nextIndex];
+            var step = state.CurrentStep;
             var result = await _stepExecutor.ExecuteAsync(
-                step, CreateContext(results, threads), progress, cancellationToken,
-                acceptanceTracker.GetKnownCriterionIds(step.Name), retryFeedback);
-            retryFeedback = null;
+                step, state.CreateContext(), progress, cancellationToken,
+                acceptanceTracker.GetKnownCriterionIds(step.Name), state.RetryFeedback);
             bool taskAccepted = result.Completed && (!step.StopOnIssues || !result.HasIssues);
             result = acceptanceTracker.Record(result, taskAccepted);
-            results.Add(result);
+            state.RecordResult(result);
             progress.ReportStepResult(result);
 
             // 如果步驟未被接受，則停止 Workflow 並回傳結果。
@@ -196,14 +189,10 @@ public sealed class AppServerWorkflow
                     : $"步驟有未解決問題：{string.Join("；", result.Execution!.Issues)}";
                 progress.Update(AppServerWorkflowStatus.Stopped, $"Workflow 停止於 {step.Name}。", step.Name, result.ThreadId,
                     messageKind: result.Error is null ? AppServerWorkflowMessageKind.Warning : AppServerWorkflowMessageKind.Error);
-                return Finish(false, step.Name, results, threads, result.Error, reason);
+                return state.Finish(false, step.Name, result.Error, reason);
             }
 
-            if (step.Thread.Mode is AppServerThreadMode.Create or AppServerThreadMode.GetOrCreate)
-            {
-                // 儲存命名 thread；Create 每次更新，GetOrCreate 延續既有對應。
-                threads[step.Thread.Key!] = result.ThreadId!;
-            }
+            state.RememberThread(step, result);
 
             // 各分支更新下一步索引，只有需要停止時才回傳流程結果。
             AppServerWorkflowResult? stopped = step switch
@@ -220,13 +209,13 @@ public sealed class AppServerWorkflow
             }
         }
 
-        return CompleteWorkflow(results, threads, progress);
+        return CompleteWorkflow(state, progress);
 
         async Task<AppServerWorkflowResult?> HandleInconclusiveAsync(AppServerAcceptanceStep step, AppServerWorkflowStepResult result)
         {
             if (result.InconclusiveCount <= step.MaxInconclusiveRetries)
             {
-                retryFeedback = result;
+                state.MoveToStep(step.Name, result);
                 progress.Update(AppServerWorkflowStatus.Validating,
                     $"{step.Name} 尚有必要項目無法判定，補查驗收（第 {result.InconclusiveCount}/{step.MaxInconclusiveRetries} 次）。",
                     step.Name, result.ThreadId, messageKind: AppServerWorkflowMessageKind.Warning);
@@ -236,43 +225,29 @@ public sealed class AppServerWorkflow
             if (step.OnInconclusiveLimit == InconclusiveLimitAction.AskUser)
             {
                 result = await WorkflowAcceptanceIntervention.ResolveAsync(step, result,
-                    GetAvailableReturnSteps(), _answerQuestionsAsync, progress, cancellationToken);
-                results[^1] = result;
-                if (result.Error is not null)
+                    state.GetAvailableReturnSteps(), _answerQuestionsAsync, progress, cancellationToken);
+                state.ReplaceLastResult(result);
+                var (retryStep, stopReason) = WorkflowAcceptanceIntervention.ResolveAction(result, progress);
+                if (stopReason is not null)
                 {
-                    progress.ReportStepResult(result);
-                    string errorReason = $"驗收人工處理失敗：{result.Error.Message}";
-                    progress.Update(AppServerWorkflowStatus.Stopped, errorReason, step.Name, result.ThreadId,
-                        messageKind: AppServerWorkflowMessageKind.Error);
-                    return Finish(false, step.Name, results, threads, result.Error, errorReason);
+                    return state.Finish(false, step.Name, result.Error, stopReason);
                 }
-                var intervention = result.Intervention!;
-                if (intervention.Action == AcceptanceInterventionAction.Waive)
+
+                if (retryStep is not null)
                 {
-                    progress.Update(AppServerWorkflowStatus.StepCompleted, $"使用者已豁免本次驗收：{intervention.Reason}",
-                        step.Name, result.ThreadId, result.Duration, AppServerWorkflowMessageKind.Warning);
-                    nextIndex++;
-                    return null;
+                    state.MoveToStep(retryStep, result);
                 }
-                if (intervention.Action is AcceptanceInterventionAction.RetryAcceptance or AcceptanceInterventionAction.ReturnToStep)
+                else
                 {
-                    retryFeedback = result;
-                    if (intervention.Action == AcceptanceInterventionAction.ReturnToStep)
-                    {
-                        nextIndex = indices[intervention.TargetStep!];
-                    }
-                    progress.Update(AppServerWorkflowStatus.Running,
-                        $"依使用者指示前往 {steps[nextIndex].Name}。", step.Name, result.ThreadId,
-                        messageKind: AppServerWorkflowMessageKind.Warning);
-                    return null;
+                    state.Advance();
                 }
+                return null;
             }
-            string reason = result.Intervention is { Action: AcceptanceInterventionAction.Stop } stopped
-                ? $"使用者選擇停止流程。{stopped.Reason}"
-                : $"必要驗收項目仍無法判定，已達補查上限（{step.MaxInconclusiveRetries} 次）。";
+
+            string reason = $"必要驗收項目仍無法判定，已達補查上限（{step.MaxInconclusiveRetries} 次）。";
             progress.Update(AppServerWorkflowStatus.Stopped, $"{step.Name}：{reason}", step.Name, result.ThreadId,
                 messageKind: AppServerWorkflowMessageKind.Warning);
-            return Finish(false, step.Name, results, threads, stopReason: reason);
+            return state.Finish(false, step.Name, stopReason: reason);
         }
 
         AppServerWorkflowResult? HandleNeedsRevision(AppServerAcceptanceStep step, AppServerWorkflowStepResult result)
@@ -283,11 +258,10 @@ public sealed class AppServerWorkflow
                 string reason = $"驗收不通過，已達失敗上限（{step.MaxFailures} 次）。";
                 progress.Update(AppServerWorkflowStatus.Stopped, $"{step.Name}：{reason}", step.Name, result.ThreadId,
                     messageKind: AppServerWorkflowMessageKind.Warning);
-                return Finish(false, step.Name, results, threads, error, reason, AppServerWorkflowMessageKind.Warning);
+                return state.Finish(false, step.Name, error, reason, AppServerWorkflowMessageKind.Warning);
             }
 
-            nextIndex = indices[step.RetryStep];
-            retryFeedback = result;
+            state.MoveToStep(step.RetryStep, result);
             progress.Update(AppServerWorkflowStatus.NeedsRevision, $"{step.Name} 驗收不通過，返回 {step.RetryStep}（累計失敗 {result.FailureCount} 次）。", step.Name, result.ThreadId);
             return null;
         }
@@ -296,18 +270,14 @@ public sealed class AppServerWorkflow
         {
             try
             {
-                string? target = step.NextStep?.Invoke(CreateContext(results, threads));
+                string? target = step.NextStep?.Invoke(state.CreateContext());
                 cancellationToken.ThrowIfCancellationRequested();
                 if (target is null)
                 {
-                    nextIndex++;
+                    state.Advance();
                     return null;
                 }
-                if (!indices.TryGetValue(target, out int targetIndex))
-                {
-                    throw new InvalidOperationException($"Step '{step.Name}' selected an unknown next step: '{target}'.");
-                }
-                nextIndex = targetIndex;
+                state.MoveToStep(target);
                 progress.Update(AppServerWorkflowStatus.Running, $"由 {step.Name} 前往 {target}。", step.Name, result.ThreadId);
                 return null;
             }
@@ -319,25 +289,15 @@ public sealed class AppServerWorkflow
             {
                 string reason = $"步驟分流失敗：{ex.Message}";
                 progress.Update(AppServerWorkflowStatus.Faulted, reason, step.Name, result.ThreadId);
-                return Finish(false, step.Name, results, threads, ex, reason);
+                return state.Finish(false, step.Name, ex, reason);
             }
-        }
-
-        IReadOnlyList<string> GetAvailableReturnSteps()
-        {
-            var executedNames = results.Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
-            var returnSteps = steps.Take(nextIndex)
-                .Where(item => executedNames.Contains(item.Name))
-                .Where(item => item.Thread.Mode != AppServerThreadMode.Use || threads.ContainsKey(item.Thread.Key!))
-                .Select(item => item.Name).ToArray();
-            return Array.AsReadOnly(returnSteps);
         }
     }
 
     private static AppServerWorkflowResult CompleteWorkflow(
-        List<AppServerWorkflowStepResult> results, Dictionary<string, string> threads, WorkflowProgressScope progress)
+        WorkflowRunState state, WorkflowProgressScope progress)
     {
-        var pendingAcceptances = results.Where(result => result.AcceptanceDecision is not null)
+        var pendingAcceptances = state.Results.Where(result => result.AcceptanceDecision is not null)
             .GroupBy(result => result.Name, StringComparer.Ordinal)
             .Select(group => group.Last())
             .Where(result => !result.Accepted)
@@ -349,24 +309,13 @@ public sealed class AppServerWorkflow
             string reason = $"流程結束前檢查未通過：{names} 的最後一次驗收仍未通過，需完成修正或補查並重新驗收。";
             progress.Update(AppServerWorkflowStatus.Stopped, reason, first.Name, first.ThreadId,
                 messageKind: AppServerWorkflowMessageKind.Warning);
-            return Finish(false, first.Name, results, threads, stopReason: reason);
+            return state.Finish(false, first.Name, stopReason: reason);
         }
 
-        progress.Update(AppServerWorkflowStatus.Completed, $"Workflow 已完成，共 {results.Count} 個步驟。");
+        progress.Update(AppServerWorkflowStatus.Completed, $"Workflow 已完成，共 {state.Results.Count} 個步驟。");
 
-        return Finish(true, null, results, threads);
+        return state.Finish(true, null);
     }
-
-    // Prompt 與分流 callback 取得固定快照，後續執行不會改變已保留的 Context。
-    /// <summary>
-    /// 建立供步驟提示使用的工作流程內容。
-    /// </summary>
-    /// <param name="results">目前已完成的步驟結果。</param>
-    /// <param name="threads">目前已建立的 thread 對應表。</param>
-    /// <returns>工作流程內容。</returns>
-    private static AppServerWorkflowContext CreateContext(List<AppServerWorkflowStepResult> results, Dictionary<string, string> threads)
-        => new(Array.AsReadOnly(results.ToArray()),
-            new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(threads, StringComparer.Ordinal)));
 
     /// <summary>
     /// 驗證工作區、步驟設定、名稱唯一性、thread 宣告順序與驗收返回目標。
@@ -411,25 +360,4 @@ public sealed class AppServerWorkflow
             }
         }
     }
-
-    /// <summary>
-    /// 建立 Workflow 結束結果。
-    /// </summary>
-    /// <param name="succeeded">Workflow 是否成功完成。</param>
-    /// <param name="failedStep">失敗或停止的步驟名稱。</param>
-    /// <param name="results">已執行的步驟結果。</param>
-    /// <param name="threads">已建立的 thread 對應表。</param>
-    /// <param name="error">導致 Workflow 結束的錯誤。</param>
-    /// <param name="stopReason">流程停止的原因；成功時省略。</param>
-    /// <param name="stopMessageKind">選填的停止原因顯示分類。</param>
-    /// <returns>Workflow 結果。</returns>
-    private static AppServerWorkflowResult Finish(bool succeeded, string? failedStep, List<AppServerWorkflowStepResult> results, Dictionary<string, string> threads, Exception? error = null, string? stopReason = null, AppServerWorkflowMessageKind? stopMessageKind = null)
-        // 回傳後這次執行不再變更 threads，唯讀包裝即可，不需再複製。
-        => new(succeeded, failedStep, Array.AsReadOnly(results.ToArray()), new ReadOnlyDictionary<string, string>(threads))
-        {
-            Error = error,
-            StopReason = stopReason,
-            StopMessageKind = succeeded ? null : stopMessageKind ?? (error is null ? AppServerWorkflowMessageKind.Warning : AppServerWorkflowMessageKind.Error),
-            Decisions = Array.AsReadOnly(results.SelectMany(result => result.Decisions).ToArray())
-        };
 }

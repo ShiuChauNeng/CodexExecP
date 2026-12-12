@@ -75,8 +75,9 @@ internal sealed class WorkflowStepExecutor
             ArgumentException.ThrowIfNullOrWhiteSpace(threadId);
 
             progress.Update(AppServerWorkflowStatus.Running, "等待 AI 執行結果。", step.Name, threadId);
+            var options = step.Options with { WorkspaceRoot = _workspaceRoot };
             execution = await _runner.RunCoreAsync(threadId, prompt,
-                input.AnswerAsync, step.Options with { WorkspaceRoot = _workspaceRoot }, step.DataSchema, token, diagnostics.Add);
+                input.AnswerAsync, options, step.DataSchema, token, diagnostics.Add);
 
             if (step is AppServerDiscussionStep)
             {
@@ -88,7 +89,7 @@ internal sealed class WorkflowStepExecutor
                         break;
                     }
                     execution = await _runner.RunCoreAsync(threadId, question,
-                        input.AnswerAsync, step.Options with { WorkspaceRoot = _workspaceRoot }, step.DataSchema, token, diagnostics.Add);
+                        input.AnswerAsync, options, step.DataSchema, token, diagnostics.Add);
                 }
             }
 
