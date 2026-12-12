@@ -11,6 +11,8 @@ internal sealed class AppServerConnection : IAsyncDisposable
 {
     // Fields
     private readonly Process _process;
+    private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(5);
+    private readonly CancellationTokenSource _readerCancellation = new();
     private readonly ILogger _logger;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly Dictionary<long, TaskCompletionSource<JsonElement>> _pending = [];
@@ -106,7 +108,7 @@ internal sealed class AppServerConnection : IAsyncDisposable
     {
         var buffer = new char[2048];
         int count;
-        while ((count = await _process.StandardError.ReadAsync(buffer.AsMemory())) > 0)
+        while ((count = await _process.StandardError.ReadAsync(buffer.AsMemory(), _readerCancellation.Token)) > 0)
         {
             lock (_standardError)
             {
@@ -211,7 +213,7 @@ internal sealed class AppServerConnection : IAsyncDisposable
         {
             while (true)
             {
-                string? line = await _process.StandardOutput.ReadLineAsync();
+                string? line = await _process.StandardOutput.ReadLineAsync(_readerCancellation.Token);
 
                 if (line is null)
                 {
@@ -336,6 +338,34 @@ internal sealed class AppServerConnection : IAsyncDisposable
             return;
         }
 
+        // 終止程序樹本身也是同步操作，與兩個讀取工作共用同一個等待上限。
+        using var deadline = new CancellationTokenSource(CleanupTimeout);
+        CancellationToken token = deadline.Token;
+        Task cleanup = Task.Run(() => CleanupAsync(token));
+        try
+        {
+            await cleanup.WaitAsync(deadline.Token);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            _logger.LogWarning("Codex App Server cleanup timed out after {Timeout}. Remaining cleanup may continue in the background.", CleanupTimeout);
+            lock (_sync)
+            {
+                foreach (var completion in _pending.Values)
+                {
+                    completion.TrySetException(new EndOfStreamException("App Server cleanup timed out."));
+                }
+                _pending.Clear();
+            }
+            ObserveFailure(cleanup);
+        }
+    }
+
+    /// <summary>
+    /// 終止程序並等待輸出讀取結束，逾時後停止等待並釋放資源。
+    /// </summary>
+    private async Task CleanupAsync(CancellationToken deadline)
+    {
         var total = Stopwatch.StartNew();
         var stage = new Stopwatch();
         _logger.LogInformation("Codex App Server cleanup started");
@@ -354,7 +384,7 @@ internal sealed class AppServerConnection : IAsyncDisposable
             {
                 _logger.LogInformation("Codex App Server waiting for process exit");
                 stage.Restart();
-                await _process.WaitForExitAsync();
+                await _process.WaitForExitAsync(deadline);
                 _logger.LogInformation("Codex App Server process exited. ExitCode: {ExitCode}, ElapsedMilliseconds: {ElapsedMilliseconds}", _process.ExitCode, stage.ElapsedMilliseconds);
             }
 
@@ -364,9 +394,9 @@ internal sealed class AppServerConnection : IAsyncDisposable
                 stage.Restart();
                 try
                 {
-                    await _readTask;
+                    await _readTask.WaitAsync(deadline);
                 }
-                catch (Exception)
+                catch (Exception) when (!deadline.IsCancellationRequested)
                 {
                     // 關閉連線時可能發生預期的 EOF 或 Pipe 結束。
                 }
@@ -377,9 +407,13 @@ internal sealed class AppServerConnection : IAsyncDisposable
             {
                 _logger.LogInformation("Codex App Server waiting for stderr reader");
                 stage.Restart();
-                await _errorTask;
+                await _errorTask.WaitAsync(deadline);
                 _logger.LogInformation("Codex App Server stderr reader finished. ElapsedMilliseconds: {ElapsedMilliseconds}", stage.ElapsedMilliseconds);
             }
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -388,9 +422,25 @@ internal sealed class AppServerConnection : IAsyncDisposable
         }
         finally
         {
+            if (deadline.IsCancellationRequested)
+            {
+                _readerCancellation.Cancel();
+                ObserveFailure(_readTask);
+                ObserveFailure(_errorTask);
+            }
+            _readerCancellation.Dispose();
             _process.Dispose();
             _writeLock.Dispose();
             _logger.LogInformation("Codex App Server cleanup finished. ElapsedMilliseconds: {ElapsedMilliseconds}", total.ElapsedMilliseconds);
         }
+    }
+
+    /// <summary>
+    /// 觀察逾時後仍在背景結束的工作，避免遺漏其例外。
+    /// </summary>
+    private static void ObserveFailure(Task? task)
+    {
+        _ = task?.ContinueWith(failed => { _ = failed.Exception; }, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 }

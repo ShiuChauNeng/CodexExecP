@@ -197,6 +197,35 @@ await CheckAsync("transport cancellation closes the client and preserves partial
     try { await client.StartThreadAsync(workspace); throw new Exception("Expected disposed client."); }
     catch (ObjectDisposedException) { }
 });
+await CheckAsync("cleanup returns within its deadline even when a notification blocks stdout", async () =>
+{
+    await using var connection = new AppServerConnection(Environment.ProcessPath!);
+    var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    connection.NotificationReceived += _ =>
+    {
+        entered.TrySetResult();
+        release.Task.GetAwaiter().GetResult();
+    };
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+    try
+    {
+        await connection.StartAsync(timeout.Token);
+        await connection.SendRequestAsync("turn/start", new { input = new[] { new { text = "hang" } } }, timeout.Token);
+        await entered.Task.WaitAsync(timeout.Token);
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        await connection.DisposeAsync().AsTask().WaitAsync(timeout.Token);
+        Assert(elapsed.Elapsed >= TimeSpan.FromSeconds(4) && elapsed.Elapsed < TimeSpan.FromSeconds(9));
+        Assert(!connection.Completion.IsCompleted);
+        await connection.DisposeAsync();
+    }
+    finally
+    {
+        release.TrySetResult();
+    }
+    await connection.Completion.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    Assert(connection.Completion.IsCompleted);
+});
 passed += await AppServerTurnCollectorChecks.RunAsync();
 passed += await NetworkAccessChecks.RunAsync(workspace);
 passed += await ReasoningEffortChecks.RunAsync(workspace);
