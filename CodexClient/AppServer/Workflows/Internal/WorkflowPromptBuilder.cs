@@ -26,8 +26,10 @@ internal static class WorkflowPromptBuilder
             acceptanceFeedback?.Intervention?.Action == AcceptanceInterventionAction.ReturnToStep) && threadId is not null &&
             context.Steps.Any(result => result.Name == step.Name && result.ThreadId == threadId);
         string prompt = resumeForRevision ? "" : step.CreatePrompt(context);
-        var relevantDecisions = context.Steps.SelectMany(result => result.Decisions)
-            .Where(decision => step.ReadDecisionsFrom.Contains(decision.Group, StringComparer.Ordinal)).ToArray();
+        AppServerWorkflowDecision[] relevantDecisions = step.ReadDecisionsFrom.Count == 0
+            ? []
+            : context.Steps.SelectMany(result => result.Decisions)
+                .Where(decision => step.ReadDecisionsFrom.Contains(decision.Group, StringComparer.Ordinal)).ToArray();
         if (relevantDecisions.Length > 0)
         {
             prompt += "\n\n以下是使用者已確認的需求補充或變更，僅修訂其對應事項，其餘仍以原始規格為準。" +

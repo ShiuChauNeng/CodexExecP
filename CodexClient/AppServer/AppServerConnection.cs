@@ -18,6 +18,7 @@ internal sealed class AppServerConnection : IAsyncDisposable
     private readonly Dictionary<long, TaskCompletionSource<JsonElement>> _pending = [];
     private readonly object _sync = new();
     private readonly StringBuilder _standardError = new();
+    private string? _cachedStandardError;
     private bool _standardErrorTruncated;
 
     /// <summary>
@@ -28,7 +29,7 @@ internal sealed class AppServerConnection : IAsyncDisposable
         get
         {
             lock (_standardError)
-                return (_standardErrorTruncated ? "[stderr truncated; showing last 16384 characters]\n" : "") + _standardError;
+                return _cachedStandardError ??= (_standardErrorTruncated ? "[stderr truncated; showing last 16384 characters]\n" : "") + _standardError;
         }
     }
 
@@ -113,6 +114,7 @@ internal sealed class AppServerConnection : IAsyncDisposable
             lock (_standardError)
             {
                 _standardError.Append(buffer, 0, count);
+                _cachedStandardError = null;
                 if (_standardError.Length > 16384)
                 {
                     _standardError.Remove(0, _standardError.Length - 16384);
