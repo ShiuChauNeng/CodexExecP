@@ -111,29 +111,58 @@ try
     var resultReporter = new ConsoleWorkflowResultReporter();
     resultReporter.Report(result);
 
-
-    string? discussionChoice = null;
-    if (!client.IsDisposed)
+    if (reporter.HasActivityHistory)
+    {
+        // 檢視期間由紀錄畫面獨占按鍵，離開後才處理討論選項。
+        Console.Write(client.IsDisposed
+            ? "[F2] 回看流程紀錄  [Enter] 結束："
+            : "[F2] 回看流程紀錄  [Y] 進入討論  [Enter] 結束：");
+        while (true)
+        {
+            var key = Console.ReadKey(true).Key;
+            if (key == ConsoleKey.F2)
+            {
+                reporter.ShowActivityHistory();
+                continue;
+            }
+            if (key is ConsoleKey.Enter or ConsoleKey.N or ConsoleKey.Escape)
+            {
+                Console.WriteLine();
+                return;
+            }
+            if (!client.IsDisposed && key == ConsoleKey.Y)
+            {
+                Console.WriteLine("Y");
+                break;
+            }
+        }
+    }
+    else if (client.IsDisposed)
+    {
+        return;
+    }
+    else
     {
         Console.Write("是否進入討論？[Y] 是，其他輸入或 Enter 結束：");
-        discussionChoice = (await ConsoleWorkflowInputHandler.ReadLineAsync())?.Trim();
+        if (!string.Equals((await ConsoleWorkflowInputHandler.ReadLineAsync())?.Trim(), "Y", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
     }
-    if (string.Equals(discussionChoice, "Y", StringComparison.OrdinalIgnoreCase))
-    {
-        var discussionWorkflow = new AppServerWorkflow(client, workspaceRoot, handler.AnswerAsync,
-            new ConsoleWorkflowProgressReporter())
-            .Add(new AppServerDiscussionStep(
-                WorkflowNames.Discussion,
-                "說明這次流程的整體結果、停止原因、實作、驗收與需求決策；後續依使用者問題做唯讀調查，不修改檔案。",
-                model: writeOptions.Model)
-            {
-                SourceResult = result
-            });
 
-        planReporter.Report(discussionWorkflow);
-        var discussionResult = await discussionWorkflow.RunAsync();
-        resultReporter.Report(discussionResult);
-    }
+    var discussionWorkflow = new AppServerWorkflow(client, workspaceRoot, handler.AnswerAsync,
+        new ConsoleWorkflowProgressReporter())
+        .Add(new AppServerDiscussionStep(
+            WorkflowNames.Discussion,
+            "說明這次流程的整體結果、停止原因、實作、驗收與需求決策；後續依使用者問題做唯讀調查，不修改檔案。",
+            model: writeOptions.Model)
+        {
+            SourceResult = result
+        });
+
+    planReporter.Report(discussionWorkflow);
+    var discussionResult = await discussionWorkflow.RunAsync();
+    resultReporter.Report(discussionResult);
 }
 catch (Exception ex)
 {

@@ -35,6 +35,11 @@ internal sealed class WorkflowProgressScope : IAsyncDisposable
 
 
     // Methods
+    internal IDisposable? TrackActivity(IAppServerClient client)
+        => client is CodexAppServerClient server && _reporter is ConsoleUI.ConsoleWorkflowProgressReporter console
+            ? console.TrackActivity(server, _stepName!)
+            : null;
+
     internal void BeginStep(string name, int position, int count)
     {
         _stepName = name;

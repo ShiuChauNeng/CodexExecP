@@ -371,6 +371,14 @@ static async Task ServeAsync()
                 }
                 Notify("error", new { threadId = "thread", turnId = "1", message = "recovered error", willRetry = true });
                 Notify("item/completed", new { threadId = "thread", turnId = "1", item = new { type = "commandExecution", status = "completed", exitCode = 0 } });
+                if (input == "[activity-view]")
+                {
+                    for (int n = 0; n < 16; n++)
+                    {
+                        Notify("item/completed", new { threadId = "thread", turnId = "1",
+                            item = new { type = "fileChange", changes = new[] { new { path = $"folder/Item{n:D2}.cs" } } } });
+                    }
+                }
                 string response = Reply().Response;
                 if (input.Contains("[request-log-question]"))
                 {

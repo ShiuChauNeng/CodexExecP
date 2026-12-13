@@ -5,12 +5,43 @@ public sealed class ConsoleWorkflowProgressReporter : IProgress<AppServerWorkflo
     private readonly object _sync = new();
     private AppServerWorkflowProgress? _waiting;
     private object? _waitingLineKey;
+    private readonly ConsoleActivityHistory _history = new();
+    private ConsoleActivityView? _activity;
     private bool _terminalNotified;
 
     /// <summary>
     /// 流程完成、停止、失敗或取消時通知一次；等待刷新與一般步驟完成不通知。
     /// </summary>
     public bool EnableNotifications { get; init; } = true;
+
+    /// <summary>目前流程是否有可在互動式主控台回看的步驟。</summary>
+    public bool HasActivityHistory => _history.Count > 0 && !Console.IsInputRedirected && !Console.IsOutputRedirected;
+
+    /// <summary>流程結束後顯示各次步驟紀錄，按 F2 或 Esc 返回。</summary>
+    public void ShowActivityHistory()
+    {
+        lock (_sync)
+        {
+            if (HasActivityHistory && _activity is null)
+            {
+                ConsoleActivityView.Review(_history);
+            }
+        }
+    }
+
+    internal IDisposable? TrackActivity(CodexAppServerClient server, string stepName)
+    {
+        if (Console.IsOutputRedirected || Console.IsInputRedirected || !OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+        lock (_sync)
+        {
+            _history.BeginStep(stepName);
+            _activity = new ConsoleActivityView(server, _sync, _history, () => _activity = null);
+            return _activity;
+        }
+    }
 
     /// <summary>
     /// 將 Workflow 進度輸出至主控台。
@@ -21,6 +52,10 @@ public sealed class ConsoleWorkflowProgressReporter : IProgress<AppServerWorkflo
         ArgumentNullException.ThrowIfNull(progress);
         lock (_sync)
         {
+            if (progress.Status == AppServerWorkflowStatus.Starting && !progress.IsHeartbeat)
+            {
+                _history.Clear();
+            }
             ReportCore(progress);
             NotifyIfFinished(progress);
         }
@@ -31,6 +66,10 @@ public sealed class ConsoleWorkflowProgressReporter : IProgress<AppServerWorkflo
     /// </summary>
     private void ReportCore(AppServerWorkflowProgress progress)
     {
+        if (progress.Status != AppServerWorkflowStatus.Running)
+        {
+            _activity?.Pause();
+        }
         if (progress.SupportsHeartbeat)
         {
             WriteWaitingProgress(progress);
@@ -60,8 +99,14 @@ public sealed class ConsoleWorkflowProgressReporter : IProgress<AppServerWorkflo
 
         DateTimeOffset timestamp = Console.IsOutputRedirected ? progress.Timestamp : _waiting!.Timestamp;
         string name = FormatStep(progress);
-        string line = $"[{timestamp:HH:mm:ss}] [{name}] {progress.Message}（{FormatTiming(progress)}）";
-        ConsoleWorkflowOutput.WriteMessageProgressLine(_waitingLineKey!, line, GetMessageKind(progress));
+        string prefix = $"[{timestamp:HH:mm:ss}] [{name}]";
+        string timing = FormatTiming(progress);
+        if (_activity is not null && progress.Status == AppServerWorkflowStatus.Running)
+        {
+            _activity.Refresh(_waitingLineKey!, prefix, progress.Message, timing, GetMessageKind(progress));
+            return;
+        }
+        ConsoleWorkflowOutput.WriteMessageProgressLine(_waitingLineKey!, $"{prefix} {progress.Message}（{timing}）", GetMessageKind(progress));
     }
 
     private static string FormatStep(AppServerWorkflowProgress progress)

@@ -10,6 +10,7 @@ namespace CodexClient.AppServer.Internal;
 /// </summary>
 internal sealed class AppServerTurnCollector : IDisposable
 {
+    internal Action<JsonElement, bool>? ItemActivity { get; init; }
     private readonly TimeSpan _missingIdTimeout;
     private Timer? _missingIdTimer;
     private long _lastActivity;
@@ -239,6 +240,7 @@ internal sealed class AppServerTurnCollector : IDisposable
             return;
         }
 
+        ItemActivity?.Invoke(item, completed);
         switch (type.GetString())
         {
             case "commandExecution":

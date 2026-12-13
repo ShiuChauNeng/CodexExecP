@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using CodexClient.AppServer;
+using CodexClient.AppServer.Workflows;
 using CodexClient.AppServer.Workflows.ConsoleUI;
 
 [SupportedOSPlatform("windows")]
@@ -65,7 +67,8 @@ internal static class WindowsConsoleResizeChecks
         Console.WriteLine("PASS: native input cancellation stops on success, permanent failure or retry limit");
         Console.WriteLine("PASS: discussion prompt cannot compete with an active workflow input");
         Console.WriteLine("PASS: discussion input can start immediately after workflow input cancellation");
-        return 10;
+        Console.WriteLine("PASS: F2 toggles a temporary action view, supports paging and releases the console before input");
+        return 11;
     }
 
     /// <summary>
@@ -192,6 +195,8 @@ internal static class WindowsConsoleResizeChecks
             Assert(Console.WindowTop == 0, "Heartbeat interrupted history after answering and shrinking.");
             ConsoleWorkflowOutput.WriteProgressLine(new object(), "Next stage after answering", null);
             Assert(IsCursorVisible(), "A new stage did not reveal output after answering and shrinking.");
+            stage = "F2 activity view";
+            VerifyActivityViewAsync().GetAwaiter().GetResult();
             stage = "cancel console input without Enter";
             VerifyInputCancellationAsync().GetAwaiter().GetResult();
             File.WriteAllText(report, "PASS");
@@ -202,6 +207,97 @@ internal static class WindowsConsoleResizeChecks
             Environment.ExitCode = 1;
         }
     }
+
+    private static async Task VerifyActivityViewAsync()
+    {
+        Reset();
+        await using var client = new CodexAppServerClient(Environment.ProcessPath!);
+        await client.StartAsync("activity-test");
+        var reporter = new ConsoleWorkflowProgressReporter { EnableNotifications = false };
+        var waiting = new AppServerWorkflowProgress(DateTimeOffset.Now, AppServerWorkflowStatus.Running,
+            "Review", "thread", "waiting", TimeSpan.Zero);
+        using (reporter.TrackActivity(client, "Review"))
+        {
+            reporter.Report(waiting);
+            await client.RunTurnAsync("thread", "[activity-view]");
+            reporter.Report(waiting with { IsHeartbeat = true });
+            Assert(ReadScreen().Contains("[F2]") && ReadScreen().Contains("Item15.cs"), "Missing hotkey hint or latest file: " + ReadScreen());
+            Press(ConsoleKey.F2, "PgUp");
+            Assert(!ReadScreen().Contains("HISTORY SENTINEL"), "Expected alternate buffer.");
+            Assert(ReadScreen(12).Contains("Item15.cs"), "Missing latest item in expanded view.");
+            Press(ConsoleKey.PageUp, "Item01.cs");
+            Press(ConsoleKey.PageDown, "Item15.cs");
+            Press(ConsoleKey.PageUp, "Item01.cs");
+            Press(ConsoleKey.End, "Item15.cs");
+            Press(ConsoleKey.F2, "HISTORY SENTINEL");
+            Press(ConsoleKey.F2, "PgUp");
+            var text = new[]
+            {
+                new KeyRecord(ConsoleKey.X, 1) { Character = 'x' }, new KeyRecord(ConsoleKey.X, 0),
+                new KeyRecord(ConsoleKey.Y, 1) { Character = 'y' }, new KeyRecord(ConsoleKey.Y, 0),
+                new KeyRecord(ConsoleKey.Enter, 1) { Character = '\r' }, new KeyRecord(ConsoleKey.Enter, 0)
+            };
+            Assert(WriteConsoleInput(GetStdHandle(-10), text, (uint)text.Length, out _), "Could not send ordinary input.");
+            Press(ConsoleKey.F2, "HISTORY SENTINEL");
+            Press(ConsoleKey.F2, "PgUp");
+            Press(ConsoleKey.PageUp, "Item01.cs");
+            reporter.Report(waiting with { Status = AppServerWorkflowStatus.WaitingForInput, Message = "QUESTION" });
+            foreach (char expected in "xy\r")
+            {
+                Assert(Console.KeyAvailable && Console.ReadKey(true).KeyChar == expected, "Activity view lost or reordered ordinary input.");
+            }
+            Assert(ReadScreen().Contains("HISTORY SENTINEL") && ReadScreen().Contains("QUESTION"), "Did not restore before prompt.");
+            reporter.Report(waiting);
+            Press(ConsoleKey.F2, "PgUp");
+            reporter.Report(waiting with { Status = AppServerWorkflowStatus.Cancelled, Message = "CANCELLED" });
+            Assert(ReadScreen().Contains("HISTORY SENTINEL"), "Did not restore on cancellation.");
+        }
+
+        using (reporter.TrackActivity(client, "Build"))
+        {
+            reporter.Report(waiting with { StepName = "Build" });
+            Press(ConsoleKey.F2, "[2/2] Build");
+            Press(ConsoleKey.LeftArrow, "[1/2] Review");
+            Assert(ReadScreen(12).Contains("Item15.cs"), "Previous step lost its activity log.");
+            Press(ConsoleKey.RightArrow, "[2/2] Build");
+        }
+        using (reporter.TrackActivity(client, "Review"))
+        {
+            reporter.Report(waiting);
+            Press(ConsoleKey.F2, "[3/3] Review 第2次");
+            Press(ConsoleKey.Home, "[1/3] Review 第1次");
+            Press(ConsoleKey.End, "[3/3] Review 第2次");
+        }
+        reporter.Report(waiting with { Status = AppServerWorkflowStatus.Completed, Message = "DONE" });
+        Assert(reporter.HasActivityHistory, "History must survive completion.");
+        var review = Task.Run(reporter.ShowActivityHistory);
+        Assert(SpinWait.SpinUntil(() => ReadScreen().Contains("[3/3]"), 2000), "Post-run history did not open.");
+        Press(ConsoleKey.Home, "[1/3] Review");
+        Press(ConsoleKey.F2, "DONE");
+        await review.WaitAsync(TimeSpan.FromSeconds(2));
+        reporter.Report(waiting with { Status = AppServerWorkflowStatus.Starting });
+        Assert(!reporter.HasActivityHistory, "History leaked into a new run.");
+    }
+
+    private static void Press(ConsoleKey key, string expected)
+    {
+        var records = new[] { new KeyRecord(key, 1), new KeyRecord(key, 0) };
+        Assert(WriteConsoleInput(GetStdHandle(-10), records, 2, out uint written) && written == 2, "Key injection failed.");
+        Assert(SpinWait.SpinUntil(() => ReadScreen(12).Contains(expected), 2000), $"After {key}, expected {expected}: {ReadScreen(12)}");
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 20)]
+    private struct KeyRecord(ConsoleKey key, int down)
+    {
+        [FieldOffset(0)] public ushort Type = 1;
+        [FieldOffset(4)] public int Down = down;
+        [FieldOffset(8)] public ushort Repeat = 1;
+        [FieldOffset(10)] public ushort VirtualKey = (ushort)key;
+        [FieldOffset(14)] public ushort Character;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "WriteConsoleInputW")]
+    private static extern bool WriteConsoleInput(IntPtr input, KeyRecord[] records, uint length, out uint written);
 
     /// <summary>
     /// 驗證實際主控台連續兩次未輸入即可取消，不讓舊讀取占用下一輪輸入。
@@ -296,11 +392,13 @@ internal static class WindowsConsoleResizeChecks
     private static string ReadScreen(int rows = 8)
     {
         var result = new StringBuilder();
-        var line = new StringBuilder(Console.BufferWidth + 1);
+        // 切換替代畫面時寬度可能改變，原生 API 的讀取長度必須與已配置的緩衝區一致。
+        int width = Console.BufferWidth;
+        var line = new StringBuilder(width + 1);
         for (short row = 0; row < rows; row++)
         {
             line.Clear();
-            Assert(ReadConsoleOutputCharacter(GetStdHandle(-11), line, (uint)Console.BufferWidth, new Coordinate(0, row), out uint read), "Cannot read console buffer.");
+            Assert(ReadConsoleOutputCharacter(GetStdHandle(-11), line, (uint)width, new Coordinate(0, row), out uint read), "Cannot read console buffer.");
             result.Append(line.ToString(0, Math.Min(line.Length, (int)read)).TrimEnd());
         }
         return result.ToString();

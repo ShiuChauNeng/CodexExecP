@@ -74,6 +74,7 @@ internal sealed class WorkflowStepExecutor
             threadId ??= await _client.StartThreadAsync(_workspaceRoot, token).WaitAsync(token);
             ArgumentException.ThrowIfNullOrWhiteSpace(threadId);
 
+            using var activity = progress.TrackActivity(_client);
             progress.Update(AppServerWorkflowStatus.Running, "等待 AI 執行結果。", step.Name, threadId);
             var options = step.Options with { WorkspaceRoot = _workspaceRoot };
             execution = await _runner.RunCoreAsync(threadId, prompt,

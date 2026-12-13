@@ -16,6 +16,7 @@ public sealed class CodexAppServerClient : IAsyncDisposable, IAppServerClient
     public const string RequestLogCategory = "CodexClient.AppServer.Requests";
 
     // Fields
+    internal event Action<JsonElement, bool>? ItemActivity;
     private readonly AppServerConnection _connection;
     private readonly ILogger _logger;
     private readonly ILogger _requestLogger;
@@ -179,7 +180,10 @@ public sealed class CodexAppServerClient : IAsyncDisposable, IAppServerClient
         await _turnLock.WaitAsync(cancellationToken);
         using var logScope = _logger.BeginScope("ThreadId: {ThreadId}", threadId);
         using var collector = new AppServerTurnCollector(threadId, _logger, () => StandardError,
-            diagnostics => LastTurnDiagnostics = diagnostics, MissingIdTimeout);
+            diagnostics => LastTurnDiagnostics = diagnostics, MissingIdTimeout)
+        {
+            ItemActivity = ItemActivity
+        };
         LastTurnDiagnostics = null;
         try
         {

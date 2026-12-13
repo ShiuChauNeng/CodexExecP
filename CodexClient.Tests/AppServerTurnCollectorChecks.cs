@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CodexClient.AppServer;
+using CodexClient.AppServer.Workflows.ConsoleUI;
 using CodexClient.AppServer.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -107,7 +108,57 @@ internal static class AppServerTurnCollectorChecks
         progress.CheckIdleTimeout();
         Assert(progress.Completion.Exception?.InnerException is TimeoutException);
         Console.WriteLine("PASS: only matching command output extends the idle deadline without changing the response");
-        return 8;
+        var log = new StepActivityLog();
+        using var tracked = new AppServerTurnCollector("thread", NullLogger.Instance, () => "", _ => { })
+        {
+            ItemActivity = log.Record
+        };
+        var command = new { type = "commandExecution", command = "dotnet build --token SECRET" };
+        Notify(tracked, "item/started", new { threadId = "thread", turnId = "old", item = command });
+        Notify(tracked, "item/started", new { threadId = "thread", turnId = "current", item = command });
+        tracked.SetTurnId("current");
+        Notify(tracked, "item/completed", new { threadId = "thread", turnId = "current",
+            item = new { type = "agentMessage", text = "SECRET" } });
+        Assert(log.Snapshot().Total == 1 && log.Latest!.Contains("dotnet build") && !log.Latest.Contains("SECRET"));
+        Notify(tracked, "item/completed", new { threadId = "thread", turnId = "current",
+            item = new { type = "commandExecution", command = "private", status = "failed" } });
+        Assert(log.Latest!.Contains("未成功") && !log.Latest.Contains("private"));
+        var file = JsonSerializer.SerializeToElement(new { type = "fileChange", changes = new[] { new { path = "secret/file\u001b.cs" } } });
+        for (int n = 0; n < StepActivityLog.Capacity; n++) log.Record(file, true);
+        var history = log.Snapshot();
+        Assert(history.Total == StepActivityLog.Capacity + 2 && history.Lines.Length == StepActivityLog.Capacity);
+        Assert(history.Lines.All(line => line.Contains("file.cs") && !line.Contains("secret")));
+        Console.WriteLine("PASS: activity summaries isolate turns, bound history and exclude command arguments and control codes");
+        VerifyCommandSummaries();
+        Console.WriteLine("PASS: command summaries handle PowerShell, compound actions and private arguments");
+        return 10;
+    }
+
+    private static void VerifyCommandSummaries()
+    {
+        static string Describe(string command, params object[] actions)
+            => CommandActivitySummary.Describe(JsonSerializer.SerializeToElement(new { command, commandActions = actions }));
+
+        Assert(Describe("pwsh -Command Get-Content -LiteralPath 'C:\\private\\my spec.md' -Encoding UTF8") == "讀取檔案 my spec.md");
+        Assert(Describe("powershell.exe -NoProfile -Command \"Test-Path -Path demo.txt\"") == "檢查路徑 demo.txt");
+        Assert(Describe("pwsh -Command ...", new { type = "unknown", command = "Set-Content -LiteralPath demo.txt -Value 'SECRET; Remove-Item fake'" }) == "寫入檔案 demo.txt");
+        Assert(Describe("git diff", new { type = "read", path = "/secret/a.cs" }, new { type = "search", query = "SECRET" },
+            new { type = "unknown", command = "rg SECRET" }) == "讀取檔案 a.cs、搜尋檔案 等 3 個動作");
+        Assert(Describe("Get-Content a.txt; Get-Content b.txt; if (Test-Path c.txt) { Remove-Item c.txt }") ==
+            "讀取檔案 a.txt、讀取檔案 b.txt 等 3 個動作");
+        Assert(Describe("$body = @'\nRemove-Item private.txt\n'@\n[System.IO.File]::WriteAllText((Join-Path (Get-Location) 'demo.md'), $body)") ==
+            "寫入檔案 demo.md");
+        Assert(Describe("[IO.File]::WriteAllText($path, 'SECRET'); Get-Content -Raw demo.md") == "寫入檔案、讀取檔案 demo.md");
+        Assert(Describe("Get-Item -LiteralPath C:\\private\\report.md") == "查看項目 report.md");
+        Assert(Describe("if (Test-Path demo.txt) {\nRemove-Item demo.txt\n}") == "檢查路徑 demo.txt");
+        Assert(Describe("foreach ($x in $paths) { Get-Content $x; Set-Content private.txt $x }") == "執行命令");
+        Assert(Describe("Set-Content -Value SECRET -Path x") == "寫入檔案");
+        Assert(Describe("Add-Content log.txt 'SECRET'") == "附加檔案內容 log.txt");
+        Assert(Describe("Get-ChildItem -File | Select-String -Pattern SECRET") == "列出檔案、搜尋文字");
+        Assert(Describe("New-Item -Path folder; Remove-Item -Force folder") == "建立項目 folder、刪除項目 folder");
+        Assert(Describe("pwsh -Command dotnet test --token SECRET; git diff -- SECRET") == "執行 dotnet test、執行 git diff");
+        Assert(Describe("Write-Output 'Get-Content SECRET'") == "執行命令");
+        Assert(Describe("unknown SECRET", new { type = "unknown", command = "private SECRET" }) == "執行命令");
     }
 
     /// <summary>
