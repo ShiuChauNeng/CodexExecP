@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../CodexClient/CodexClient.csproj" />
+    <ProjectReference Include="../CodexController/CodexController.csproj" />
   </ItemGroup>
 </Project>

@@ -163,7 +163,7 @@ internal sealed class ConsoleActivityView : IDisposable
     }
 
     // 流程已結束時不啟動輪詢，只有此檢視會讀取按鍵。
-    internal static void Review(ConsoleActivityHistory history)
+    internal static void Review(ConsoleActivityHistory history, CancellationToken token)
     {
         var output = GetStdHandle(-11);
         if (!GetConsoleMode(output, out uint mode) || !SetConsoleMode(output, mode | 4))
@@ -178,6 +178,11 @@ internal sealed class ConsoleActivityView : IDisposable
             while (true)
             {
                 history.Draw(null);
+                while (token.CanBeCanceled && !Console.KeyAvailable)
+                {
+                    if (token.WaitHandle.WaitOne(50)) token.ThrowIfCancellationRequested();
+                }
+                token.ThrowIfCancellationRequested();
                 var key = Console.ReadKey(true).Key;
                 if (key is ConsoleKey.F2 or ConsoleKey.Escape) break;
                 if (ConsoleActivityHistory.IsNavigation(key)) history.Navigate(key);

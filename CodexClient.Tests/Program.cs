@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CodexClient.AppServer;
 using CodexClient.AppServer.Workflows;
+using CodexController;
 
 // No external test packages or real AI calls are required.
 if (args.FirstOrDefault() == "--console-resize-check")
@@ -263,6 +264,68 @@ await CheckAsync("cleanup returns within its deadline even when a notification b
         // 程序已結束，讀取可能先收到 EOF。
     }
 });
+await CheckAsync("console runner supports chaining, optional reports and reuse after cancellation", async () =>
+{
+    var runner = new ConsoleWorkflowRunner("runner-test", workspace, Environment.ProcessPath)
+    {
+        EnableNotifications = false, EnableDiscussion = false, EnableActivityHistory = false,
+        ShowPlan = false, ShowResult = false
+    }.Add(new("First", "first")).AddRange([new("Second", "second")]);
+    var originalOutput = Console.Out;
+    using var output = new StringWriter();
+    try
+    {
+        Console.SetOut(output);
+        try
+        {
+            await runner.RunAsync(new CancellationToken(true));
+            throw new Exception("Expected cancellation.");
+        }
+        catch (OperationCanceledException) { }
+
+        var result = await runner.RunAsync();
+        Assert(result.Succeeded && result.Steps.Select(s => s.Name).SequenceEqual(["First", "Second"]));
+        string text = output.ToString();
+        Assert(text.Contains("流程已完成") && !text.Contains("流程摘要：") && !text.Contains("執行結果："));
+        Assert(!text.Contains("進入討論") && !text.Contains("[F2]"));
+    }
+    finally
+    {
+        Console.SetOut(originalOutput);
+    }
+});
+
+await CheckAsync("console runner reuses the main result for read-only discussion and returns the original steps", async () =>
+{
+    var runner = new ConsoleWorkflowRunner("runner-test", workspace, Environment.ProcessPath)
+    {
+        EnableNotifications = false, EnableActivityHistory = false,
+        DiscussionModel = "review-model", DiscussionPrompt = "[runner-discussion]"
+    }.Add(new("Primary", "main task"));
+    var originalOutput = Console.Out;
+    var originalInput = Console.In;
+    using var output = new StringWriter();
+    try
+    {
+        Console.SetOut(output);
+        Console.SetIn(new StringReader("Y\n\n"));
+        var result = await runner.RunAsync();
+        Assert(result.Succeeded && result.Steps.Single().Name == "Primary");
+        Assert(output.ToString().Contains("流程摘要：") && output.ToString().Contains("執行結果：成功"));
+        Assert(output.ToString().Contains("discussion-source-confirmed"));
+
+        output.GetStringBuilder().Clear();
+        Console.SetIn(new StringReader("N\n"));
+        Assert((await runner.RunAsync()).Succeeded);
+        Assert(output.ToString().Contains("是否進入討論") && !output.ToString().Contains("discussion-source-confirmed"));
+    }
+    finally
+    {
+        Console.SetIn(originalInput);
+        Console.SetOut(originalOutput);
+    }
+});
+
 passed += await AppServerTurnCollectorChecks.RunAsync();
 passed += await NetworkAccessChecks.RunAsync(workspace);
 passed += await ReasoningEffortChecks.RunAsync(workspace);
@@ -380,6 +443,12 @@ static async Task ServeAsync()
                     }
                 }
                 string response = Reply().Response;
+                if (input.Contains("[runner-discussion]") && input.Contains("Primary") && input.Contains("summary") &&
+                    root.GetProperty("params").GetProperty("model").GetString() == "review-model" &&
+                    root.GetProperty("params").GetProperty("sandboxPolicy").GetProperty("type").GetString() == "readOnly")
+                {
+                    response = response.Replace("summary", "discussion-source-confirmed");
+                }
                 if (input.Contains("[request-log-question]"))
                 {
                     response = Reply("needs_input").Response;

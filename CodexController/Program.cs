@@ -1,42 +1,24 @@
 using CodexClient.Acceptance;
 using CodexClient.AppServer;
 using CodexClient.AppServer.Workflows;
-using CodexClient.AppServer.Workflows.ConsoleUI;
 using CodexClient.Models;
-using Microsoft.Extensions.Logging;
+using CodexController;
 
 try
 {
-    var applicationId = "CodexController";
-    bool logRequests = false;
     string workspaceRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "TestProj");
-    Directory.CreateDirectory(workspaceRoot);
-
-    // 設定 Log
-    using ILoggerFactory loggerFactory = LoggerFactory.Create(builder =>
-    {
-        builder.SetMinimumLevel(LogLevel.Error);
-        builder.AddFilter(CodexAppServerClient.RequestLogCategory, logRequests ? LogLevel.Debug : LogLevel.None);
-        builder.AddSimpleConsole(options =>
-        {
-            options.IncludeScopes = true;
-        });
-    });
-
-    await using var client = new CodexAppServerClient(
-        logger: loggerFactory.CreateLogger<CodexAppServerClient>(),
-        requestLogger: loggerFactory.CreateLogger(CodexAppServerClient.RequestLogCategory));
-    await client.StartAsync(applicationId);
 
     // 人工處理測試：首次缺少證據，立即觸發 Inconclusive 選單。
-    var handler = new ConsoleWorkflowInputHandler();
-    var reporter = new ConsoleWorkflowProgressReporter();
     var writeOptions = new AppServerOptions
     {
         Sandbox = CodexSandboxMode.WorkspaceWrite,
         Model = CodexModels.Gpt61Sol
     };
-    var workflow = new AppServerWorkflow(client, workspaceRoot, handler.AnswerAsync, reporter);
+
+    var runner = new ConsoleWorkflowRunner("CodexController", workspaceRoot)
+    {
+        DiscussionModel = writeOptions.Model
+    };
 
     Console.WriteLine($"測試工作區：{workspaceRoot}");
     Console.WriteLine("本次使用 InconclusiveDemo.Spec.md、InconclusiveDemo.Result.txt、InconclusiveDemo.Evidence.txt、InconclusiveDemo.Acceptance.md。");
@@ -45,7 +27,7 @@ try
     Console.WriteLine("選 2：輸入「建立 InconclusiveDemo.Evidence.txt，內容為 VERIFIED」，返回步驟可輸入編號或 Implement，可觀察補齊後通過。");
     Console.WriteLine("選 3：填寫豁免原因，觀察已豁免與後續 CodingStyle；選 4：觀察流程停止。");
 
-    workflow
+    runner
         .Add(new AppServerWorkflowStep(
             WorkflowNames.Spec,
             """
@@ -103,66 +85,7 @@ try
             Options = writeOptions
         });
 
-    var planReporter = new ConsoleWorkflowPlanReporter();
-    planReporter.Report(workflow);
-
-    var result = await workflow.RunAsync();
-
-    var resultReporter = new ConsoleWorkflowResultReporter();
-    resultReporter.Report(result);
-
-    if (reporter.HasActivityHistory)
-    {
-        // 檢視期間由紀錄畫面獨占按鍵，離開後才處理討論選項。
-        Console.Write(client.IsDisposed
-            ? "[F2] 回看流程紀錄  [Enter] 結束："
-            : "[F2] 回看流程紀錄  [Y] 進入討論  [Enter] 結束：");
-        while (true)
-        {
-            var key = Console.ReadKey(true).Key;
-            if (key == ConsoleKey.F2)
-            {
-                reporter.ShowActivityHistory();
-                continue;
-            }
-            if (key is ConsoleKey.Enter or ConsoleKey.N or ConsoleKey.Escape)
-            {
-                Console.WriteLine();
-                return;
-            }
-            if (!client.IsDisposed && key == ConsoleKey.Y)
-            {
-                Console.WriteLine("Y");
-                break;
-            }
-        }
-    }
-    else if (client.IsDisposed)
-    {
-        return;
-    }
-    else
-    {
-        Console.Write("是否進入討論？[Y] 是，其他輸入或 Enter 結束：");
-        if (!string.Equals((await ConsoleWorkflowInputHandler.ReadLineAsync())?.Trim(), "Y", StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-    }
-
-    var discussionWorkflow = new AppServerWorkflow(client, workspaceRoot, handler.AnswerAsync,
-        new ConsoleWorkflowProgressReporter())
-        .Add(new AppServerDiscussionStep(
-            WorkflowNames.Discussion,
-            "說明這次流程的整體結果、停止原因、實作、驗收與需求決策；後續依使用者問題做唯讀調查，不修改檔案。",
-            model: writeOptions.Model)
-        {
-            SourceResult = result
-        });
-
-    planReporter.Report(discussionWorkflow);
-    var discussionResult = await discussionWorkflow.RunAsync();
-    resultReporter.Report(discussionResult);
+    await runner.RunAsync();
 }
 catch (Exception ex)
 {

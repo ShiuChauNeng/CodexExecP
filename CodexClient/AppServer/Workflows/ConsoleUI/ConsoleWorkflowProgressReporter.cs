@@ -14,24 +14,30 @@ public sealed class ConsoleWorkflowProgressReporter : IProgress<AppServerWorkflo
     /// </summary>
     public bool EnableNotifications { get; init; } = true;
 
+    /// <summary>是否收集主控台工具動作並提供 F2 檢視。</summary>
+    public bool EnableActivityHistory { get; init; } = true;
+
     /// <summary>目前流程是否有可在互動式主控台回看的步驟。</summary>
     public bool HasActivityHistory => _history.Count > 0 && !Console.IsInputRedirected && !Console.IsOutputRedirected;
 
     /// <summary>流程結束後顯示各次步驟紀錄，按 F2 或 Esc 返回。</summary>
-    public void ShowActivityHistory()
+    public void ShowActivityHistory() => ShowActivityHistory(CancellationToken.None);
+
+    /// <summary>顯示步驟紀錄，取消時還原原本的主控台畫面。</summary>
+    public void ShowActivityHistory(CancellationToken token)
     {
         lock (_sync)
         {
             if (HasActivityHistory && _activity is null)
             {
-                ConsoleActivityView.Review(_history);
+                ConsoleActivityView.Review(_history, token);
             }
         }
     }
 
     internal IDisposable? TrackActivity(CodexAppServerClient server, string stepName)
     {
-        if (Console.IsOutputRedirected || Console.IsInputRedirected || !OperatingSystem.IsWindows())
+        if (!EnableActivityHistory || Console.IsOutputRedirected || Console.IsInputRedirected || !OperatingSystem.IsWindows())
         {
             return null;
         }
