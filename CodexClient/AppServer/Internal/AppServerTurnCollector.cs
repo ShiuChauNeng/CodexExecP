@@ -190,19 +190,6 @@ internal sealed class AppServerTurnCollector : IDisposable
     }
 
     /// <summary>
-    /// 回合結束或取消後停止監看異常通知。
-    /// </summary>
-    public void Dispose()
-    {
-        lock (_sync)
-        {
-            _disposed = true;
-            _missingIdTimer?.Dispose();
-            _missingIdTimer = null;
-        }
-    }
-
-    /// <summary>
     /// 在同步鎖內處理已確認屬於本回合的通知，完成後不再修改回覆與診斷。
     /// </summary>
     private void Collect(AppServerEvent notification)
@@ -275,6 +262,19 @@ internal sealed class AppServerTurnCollector : IDisposable
         {
             _logger.LogInformation("Command completed: {ItemId}, ExitCode: {ExitCode}", itemId,
                 item.TryGetProperty("exitCode", out var exitCode) ? exitCode.ToString() : null);
+        }
+    }
+
+    /// <summary>
+    /// 回合結束或取消後停止監看異常通知。
+    /// </summary>
+    public void Dispose()
+    {
+        lock (_sync)
+        {
+            _disposed = true;
+            _missingIdTimer?.Dispose();
+            _missingIdTimer = null;
         }
     }
 }

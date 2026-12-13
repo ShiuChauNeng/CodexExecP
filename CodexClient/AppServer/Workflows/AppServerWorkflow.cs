@@ -162,6 +162,50 @@ public sealed class AppServerWorkflow
     }
 
     /// <summary>
+    /// 驗證工作區、步驟設定、名稱唯一性、thread 宣告順序與驗收返回目標。
+    /// </summary>
+    private void ValidatePlan(AppServerWorkflowStep[] steps)
+    {
+        if (!Directory.Exists(_workspaceRoot))
+        {
+            throw new DirectoryNotFoundException(_workspaceRoot);
+        }
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var step in steps)
+        {
+            if (!names.Add(step.Name))
+            {
+                throw new InvalidOperationException($"Duplicate step name: {step.Name}");
+            }
+
+            step.Validate(_workspaceRoot);
+
+            if (step.Thread.Mode == AppServerThreadMode.Create && !keys.Add(step.Thread.Key!))
+            {
+                throw new InvalidOperationException($"Thread '{step.Thread.Key}' already exists. Step: {step.Name}");
+            }
+
+            if (step.Thread.Mode == AppServerThreadMode.GetOrCreate)
+            {
+                keys.Add(step.Thread.Key!);
+            }
+
+            if (step.Thread.Mode == AppServerThreadMode.Use && !keys.Contains(step.Thread.Key!))
+            {
+                throw new InvalidOperationException($"Thread '{step.Thread.Key}' must be created before step '{step.Name}'.");
+            }
+        }
+        foreach (var acceptance in steps.OfType<AppServerAcceptanceStep>())
+        {
+            if (!names.Contains(acceptance.RetryStep))
+            {
+                throw new InvalidOperationException($"Acceptance step '{acceptance.Name}' refers to an unknown retry step: '{acceptance.RetryStep}'.");
+            }
+        }
+    }
+
+    /// <summary>
     /// 依執行結果決定繼續、補查、返回修正或停止。
     /// </summary>
     private async Task<AppServerWorkflowResult> RunStepsAsync(AppServerWorkflowStep[] steps, WorkflowProgressScope progress, CancellationToken cancellationToken)
@@ -315,49 +359,5 @@ public sealed class AppServerWorkflow
         progress.Update(AppServerWorkflowStatus.Completed, $"Workflow 已完成，共 {state.Results.Count} 個步驟。");
 
         return state.Finish(true, null);
-    }
-
-    /// <summary>
-    /// 驗證工作區、步驟設定、名稱唯一性、thread 宣告順序與驗收返回目標。
-    /// </summary>
-    private void ValidatePlan(AppServerWorkflowStep[] steps)
-    {
-        if (!Directory.Exists(_workspaceRoot))
-        {
-            throw new DirectoryNotFoundException(_workspaceRoot);
-        }
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        var keys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var step in steps)
-        {
-            if (!names.Add(step.Name))
-            {
-                throw new InvalidOperationException($"Duplicate step name: {step.Name}");
-            }
-
-            step.Validate(_workspaceRoot);
-
-            if (step.Thread.Mode == AppServerThreadMode.Create && !keys.Add(step.Thread.Key!))
-            {
-                throw new InvalidOperationException($"Thread '{step.Thread.Key}' already exists. Step: {step.Name}");
-            }
-
-            if (step.Thread.Mode == AppServerThreadMode.GetOrCreate)
-            {
-                keys.Add(step.Thread.Key!);
-            }
-
-            if (step.Thread.Mode == AppServerThreadMode.Use && !keys.Contains(step.Thread.Key!))
-            {
-                throw new InvalidOperationException($"Thread '{step.Thread.Key}' must be created before step '{step.Name}'.");
-            }
-        }
-        foreach (var acceptance in steps.OfType<AppServerAcceptanceStep>())
-        {
-            if (!names.Contains(acceptance.RetryStep))
-            {
-                throw new InvalidOperationException($"Acceptance step '{acceptance.Name}' refers to an unknown retry step: '{acceptance.RetryStep}'.");
-            }
-        }
     }
 }

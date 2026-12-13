@@ -102,6 +102,126 @@ internal sealed class AppServerConnection : IAsyncDisposable
 
 
     /// <summary>
+    /// 持續讀取 App Server 回應並分派通知或完成中的要求。
+    /// </summary>
+    /// <returns>表示讀取迴圈的非同步工作。</returns>
+    private async Task ReadLoopAsync()
+    {
+        Exception? failure = null;
+
+        try
+        {
+            while (true)
+            {
+                string? line = await _process.StandardOutput.ReadLineAsync(_readerCancellation.Token);
+
+                if (line is null)
+                {
+                    break;
+                }
+
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
+                using var document = JsonDocument.Parse(line);
+                await DispatchMessageAsync(document.RootElement);
+            }
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+        }
+        finally
+        {
+            failure ??= new EndOfStreamException("App Server connection closed.");
+            FailPendingRequests(failure);
+        }
+
+        throw failure;
+    }
+
+    private Task DispatchMessageAsync(JsonElement root)
+    {
+        if (!root.TryGetProperty("method", out var methodElement))
+        {
+            HandleResponse(root);
+            return Task.CompletedTask;
+        }
+
+        string method = methodElement.GetString() ?? throw new JsonException("Method is null.");
+
+        if (root.TryGetProperty("id", out var serverRequestId))
+        {
+            return RejectServerRequestAsync(serverRequestId);
+        }
+
+        JsonElement parameters = root.TryGetProperty("params", out var value) ? value.Clone() : default;
+
+        NotificationReceived?.Invoke(new AppServerEvent(method, parameters));
+        return Task.CompletedTask;
+    }
+
+    private void HandleResponse(JsonElement root)
+    {
+        if (!root.TryGetProperty("id", out var responseId) || !responseId.TryGetInt64(out long id))
+        {
+            return;
+        }
+
+        TaskCompletionSource<JsonElement>? completion;
+
+        lock (_sync)
+        {
+            _pending.TryGetValue(id, out completion);
+        }
+
+        if (completion is null)
+        {
+            return;
+        }
+
+        if (root.TryGetProperty("error", out var error))
+        {
+            completion.TrySetException(new InvalidOperationException($"App Server request failed: {error}"));
+        }
+        else if (root.TryGetProperty("result", out var result))
+        {
+            completion.TrySetResult(result.Clone());
+        }
+        else
+        {
+            completion.TrySetException(new JsonException("Response has no result."));
+        }
+    }
+
+    private Task RejectServerRequestAsync(JsonElement serverRequestId)
+        => SendAsync(new
+        {
+            id = serverRequestId.Clone(),
+            error = new
+            {
+                code = -32601,
+                message = "Server request is not supported by this client."
+            }
+        }, CancellationToken.None);
+
+    private void FailPendingRequests(Exception failure)
+    {
+        lock (_sync)
+        {
+            _failure = failure;
+            foreach (var completion in _pending.Values)
+            {
+                completion.TrySetException(failure);
+            }
+
+            _pending.Clear();
+        }
+    }
+
+    /// <summary>
     /// 持續讀取並保留 App Server 標準錯誤輸出的尾端內容。
     /// </summary>
     /// <returns>表示讀取作業的非同步工作。</returns>
@@ -182,6 +302,27 @@ internal sealed class AppServerConnection : IAsyncDisposable
     }
 
     /// <summary>
+    /// 確認連線已啟動且尚未失敗或釋放。
+    /// </summary>
+    private void EnsureRunning()
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+
+        lock (_sync)
+        {
+            if (_failure is not null)
+            {
+                throw new IOException("App Server connection has stopped reading messages.", _failure);
+            }
+
+            if (!_started || _process.HasExited)
+            {
+                throw new InvalidOperationException("App Server is not running.");
+            }
+        }
+    }
+
+    /// <summary>
     /// 將 JSON-RPC 訊息寫入 App Server 標準輸入。
     /// </summary>
     /// <param name="message">要序列化並傳送的訊息。</param>
@@ -200,147 +341,6 @@ internal sealed class AppServerConnection : IAsyncDisposable
         finally
         {
             _writeLock.Release();
-        }
-    }
-
-    /// <summary>
-    /// 持續讀取 App Server 回應並分派通知或完成中的要求。
-    /// </summary>
-    /// <returns>表示讀取迴圈的非同步工作。</returns>
-    private async Task ReadLoopAsync()
-    {
-        Exception? failure = null;
-
-        try
-        {
-            while (true)
-            {
-                string? line = await _process.StandardOutput.ReadLineAsync(_readerCancellation.Token);
-
-                if (line is null)
-                {
-                    break;
-                }
-
-                if (string.IsNullOrWhiteSpace(line))
-                {
-                    continue;
-                }
-
-                using var document = JsonDocument.Parse(line);
-                await DispatchMessageAsync(document.RootElement);
-            }
-        }
-        catch (Exception ex)
-        {
-            failure = ex;
-        }
-        finally
-        {
-            failure ??= new EndOfStreamException("App Server connection closed.");
-            FailPendingRequests(failure);
-        }
-
-        throw failure;
-    }
-
-    private Task DispatchMessageAsync(JsonElement root)
-    {
-        if (!root.TryGetProperty("method", out var methodElement))
-        {
-            HandleResponse(root);
-            return Task.CompletedTask;
-        }
-
-        string method = methodElement.GetString() ?? throw new JsonException("Method is null.");
-
-        if (root.TryGetProperty("id", out var serverRequestId))
-        {
-            return RejectServerRequestAsync(serverRequestId);
-        }
-
-        JsonElement parameters = root.TryGetProperty("params", out var value) ? value.Clone() : default;
-
-        NotificationReceived?.Invoke(new AppServerEvent(method, parameters));
-        return Task.CompletedTask;
-    }
-
-    private Task RejectServerRequestAsync(JsonElement serverRequestId)
-        => SendAsync(new
-        {
-            id = serverRequestId.Clone(),
-            error = new
-            {
-                code = -32601,
-                message = "Server request is not supported by this client."
-            }
-        }, CancellationToken.None);
-
-    private void HandleResponse(JsonElement root)
-    {
-        if (!root.TryGetProperty("id", out var responseId) || !responseId.TryGetInt64(out long id))
-        {
-            return;
-        }
-
-        TaskCompletionSource<JsonElement>? completion;
-
-        lock (_sync)
-        {
-            _pending.TryGetValue(id, out completion);
-        }
-
-        if (completion is null)
-        {
-            return;
-        }
-
-        if (root.TryGetProperty("error", out var error))
-        {
-            completion.TrySetException(new InvalidOperationException($"App Server request failed: {error}"));
-        }
-        else if (root.TryGetProperty("result", out var result))
-        {
-            completion.TrySetResult(result.Clone());
-        }
-        else
-        {
-            completion.TrySetException(new JsonException("Response has no result."));
-        }
-    }
-
-    private void FailPendingRequests(Exception failure)
-    {
-        lock (_sync)
-        {
-            _failure = failure;
-            foreach (var completion in _pending.Values)
-            {
-                completion.TrySetException(failure);
-            }
-
-            _pending.Clear();
-        }
-    }
-
-    /// <summary>
-    /// 確認連線已啟動且尚未失敗或釋放。
-    /// </summary>
-    private void EnsureRunning()
-    {
-        ObjectDisposedException.ThrowIf(_disposed != 0, this);
-
-        lock (_sync)
-        {
-            if (_failure is not null)
-            {
-                throw new IOException("App Server connection has stopped reading messages.", _failure);
-            }
-
-            if (!_started || _process.HasExited)
-            {
-                throw new InvalidOperationException("App Server is not running.");
-            }
         }
     }
 

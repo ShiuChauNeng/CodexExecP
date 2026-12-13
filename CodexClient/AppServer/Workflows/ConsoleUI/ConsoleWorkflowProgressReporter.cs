@@ -27,30 +27,6 @@ public sealed class ConsoleWorkflowProgressReporter : IProgress<AppServerWorkflo
     }
 
     /// <summary>
-    /// 在流程完成、停止、失敗或取消時通知一次，忽略心跳與重複通知。
-    /// </summary>
-    private void NotifyIfFinished(AppServerWorkflowProgress progress)
-    {
-        if (progress.IsHeartbeat)
-        {
-            return;
-        }
-        if (progress.Status == AppServerWorkflowStatus.Starting)
-        {
-            _terminalNotified = false;
-        }
-
-        bool finished = progress.Status is AppServerWorkflowStatus.Completed or AppServerWorkflowStatus.Stopped
-            or AppServerWorkflowStatus.Faulted or AppServerWorkflowStatus.Cancelled;
-        if (!EnableNotifications || _terminalNotified || !finished)
-        {
-            return;
-        }
-        _terminalNotified = true;
-        ConsoleWorkflowNotifier.Notify();
-    }
-
-    /// <summary>
     /// 依進度狀態選擇輸出文字與顏色，等待期間改用同一行更新。
     /// </summary>
     private void ReportCore(AppServerWorkflowProgress progress)
@@ -89,6 +65,14 @@ public sealed class ConsoleWorkflowProgressReporter : IProgress<AppServerWorkflo
     }
 
     /// <summary>
+    /// 顯示流程累計時間；步驟結束時另外列出該次執行的總耗時。
+    /// </summary>
+    private static string FormatTiming(AppServerWorkflowProgress progress)
+        => progress.StepDuration is { } duration
+            ? $"本次步驟耗時{ConsoleTextFormatter.FormatDuration(duration)}，累計{ConsoleTextFormatter.FormatDuration(progress.Elapsed)}"
+            : $"累計{ConsoleTextFormatter.FormatDuration(progress.Elapsed)}";
+
+    /// <summary>
     /// 優先使用明確的顯示分類；未指定時相容舊狀態與耗時判斷，心跳不覆寫分類。
     /// </summary>
     internal static AppServerWorkflowMessageKind GetMessageKind(AppServerWorkflowProgress progress)
@@ -105,10 +89,26 @@ public sealed class ConsoleWorkflowProgressReporter : IProgress<AppServerWorkflo
         };
 
     /// <summary>
-    /// 顯示流程累計時間；步驟結束時另外列出該次執行的總耗時。
+    /// 在流程完成、停止、失敗或取消時通知一次，忽略心跳與重複通知。
     /// </summary>
-    private static string FormatTiming(AppServerWorkflowProgress progress)
-        => progress.StepDuration is { } duration
-            ? $"本次步驟耗時{ConsoleTextFormatter.FormatDuration(duration)}，累計{ConsoleTextFormatter.FormatDuration(progress.Elapsed)}"
-            : $"累計{ConsoleTextFormatter.FormatDuration(progress.Elapsed)}";
+    private void NotifyIfFinished(AppServerWorkflowProgress progress)
+    {
+        if (progress.IsHeartbeat)
+        {
+            return;
+        }
+        if (progress.Status == AppServerWorkflowStatus.Starting)
+        {
+            _terminalNotified = false;
+        }
+
+        bool finished = progress.Status is AppServerWorkflowStatus.Completed or AppServerWorkflowStatus.Stopped
+            or AppServerWorkflowStatus.Faulted or AppServerWorkflowStatus.Cancelled;
+        if (!EnableNotifications || _terminalNotified || !finished)
+        {
+            return;
+        }
+        _terminalNotified = true;
+        ConsoleWorkflowNotifier.Notify();
+    }
 }

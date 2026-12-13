@@ -95,33 +95,6 @@ internal sealed class ExecutionObserver : IDisposable
     }
 
     /// <summary>
-    /// 依事件與程序結束代碼完成此次執行。
-    /// </summary>
-    /// <param name="outcome">評估後的執行結果。</param>
-    /// <param name="exitCode">Codex 程序的結束代碼。</param>
-    public void Complete(ExecutionOutcome outcome, int exitCode)
-    {
-        State = outcome switch
-        {
-            ExecutionOutcome.Completed or ExecutionOutcome.CompletedWithIssues => ExecutionState.Completed,
-            ExecutionOutcome.Incomplete => ExecutionState.Incomplete,
-            _ => ExecutionState.Failed
-        };
-
-        _activity?.SetTag("codex.execution.outcome", outcome.ToString());
-        _activity?.SetTag("codex.process.exit_code", exitCode);
-
-        if (State == ExecutionState.Failed)
-        {
-            _activity?.SetStatus(ActivityStatusCode.Error);
-        }
-
-        _logger.LogInformation("Codex execution finished. Outcome: {Outcome}, ExitCode: {ExitCode}", outcome, exitCode);
-
-        Dispose();
-    }
-
-    /// <summary>
     /// 記錄命令項目開始執行的事件。
     /// </summary>
     /// <param name="executionEvent">項目開始事件。</param>
@@ -149,6 +122,33 @@ internal sealed class ExecutionObserver : IDisposable
 
         _logger.LogInformation("Command completed: {ItemId}, ExitCode: {ExitCode}", executionEvent.ItemId, executionEvent.ExitCode);
         _activity?.AddEvent(new ActivityEvent("codex.command.completed"));
+    }
+
+    /// <summary>
+    /// 依事件與程序結束代碼完成此次執行。
+    /// </summary>
+    /// <param name="outcome">評估後的執行結果。</param>
+    /// <param name="exitCode">Codex 程序的結束代碼。</param>
+    public void Complete(ExecutionOutcome outcome, int exitCode)
+    {
+        State = outcome switch
+        {
+            ExecutionOutcome.Completed or ExecutionOutcome.CompletedWithIssues => ExecutionState.Completed,
+            ExecutionOutcome.Incomplete => ExecutionState.Incomplete,
+            _ => ExecutionState.Failed
+        };
+
+        _activity?.SetTag("codex.execution.outcome", outcome.ToString());
+        _activity?.SetTag("codex.process.exit_code", exitCode);
+
+        if (State == ExecutionState.Failed)
+        {
+            _activity?.SetStatus(ActivityStatusCode.Error);
+        }
+
+        _logger.LogInformation("Codex execution finished. Outcome: {Outcome}, ExitCode: {ExitCode}", outcome, exitCode);
+
+        Dispose();
     }
 
     /// <summary>

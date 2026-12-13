@@ -47,6 +47,27 @@ public sealed record AcceptanceResult(
     [property: JsonRequired] string ReportPath)
 {
     /// <summary>
+    /// 已知缺陷優先返回修正；沒有缺陷時，必要項目缺漏或未完成才回傳 Inconclusive。
+    /// 非必要項目的 NotEvaluated 保留在結果中，不阻擋流程。
+    /// 此方法不會重新判讀 Spec、執行測試或確認報表存在。
+    /// </summary>
+    public AcceptanceDecision Decide(IReadOnlyCollection<string> requiredCriterionIds, FindingSeverity failureSeverity = FindingSeverity.Error)
+    {
+        ArgumentNullException.ThrowIfNull(requiredCriterionIds);
+        if (!Enum.IsDefined(failureSeverity))
+        {
+            throw new ArgumentOutOfRangeException(nameof(failureSeverity));
+        }
+        if (requiredCriterionIds.Count == 0 || requiredCriterionIds.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new ArgumentException("Provide at least one nonempty required criterion ID.", nameof(requiredCriterionIds));
+        }
+
+        Validate();
+        return DecideValidated(requiredCriterionIds, failureSeverity);
+    }
+
+    /// <summary>
     /// 驗證資料格式；驗收不合格或尚未完成，不會因此拋出例外。
     /// </summary>
     public void Validate()
@@ -95,27 +116,6 @@ public sealed record AcceptanceResult(
                 ArgumentException.ThrowIfNullOrWhiteSpace(finding.SuggestedFix);
             }
         }
-    }
-
-    /// <summary>
-    /// 已知缺陷優先返回修正；沒有缺陷時，必要項目缺漏或未完成才回傳 Inconclusive。
-    /// 非必要項目的 NotEvaluated 保留在結果中，不阻擋流程。
-    /// 此方法不會重新判讀 Spec、執行測試或確認報表存在。
-    /// </summary>
-    public AcceptanceDecision Decide(IReadOnlyCollection<string> requiredCriterionIds, FindingSeverity failureSeverity = FindingSeverity.Error)
-    {
-        ArgumentNullException.ThrowIfNull(requiredCriterionIds);
-        if (!Enum.IsDefined(failureSeverity))
-        {
-            throw new ArgumentOutOfRangeException(nameof(failureSeverity));
-        }
-        if (requiredCriterionIds.Count == 0 || requiredCriterionIds.Any(string.IsNullOrWhiteSpace))
-        {
-            throw new ArgumentException("Provide at least one nonempty required criterion ID.", nameof(requiredCriterionIds));
-        }
-
-        Validate();
-        return DecideValidated(requiredCriterionIds, failureSeverity);
     }
 
     /// <summary>

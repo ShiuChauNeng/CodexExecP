@@ -131,6 +131,40 @@ public sealed class CodexTaskRunner(IAppServerClient client)
         }
     }
 
+    /// <summary>
+    /// 建立任務回覆使用的輸出結構描述。
+    /// </summary>
+    /// <param name="dataSchema">選用的任務資料結構描述。</param>
+    /// <returns>完整的任務輸出結構描述。</returns>
+    private static JsonElement CreateOutputSchema(JsonElement? dataSchema)
+    {
+        ValidateDataSchema(dataSchema);
+        if (dataSchema is null)
+        {
+            return OutputSchema;
+        }
+        var schema = JsonNode.Parse(OutputSchema.GetRawText())!;
+        schema["properties"]!["data"] = new JsonObject
+        {
+            ["anyOf"] = new JsonArray(JsonNode.Parse(dataSchema.Value.GetRawText()),
+                JsonNode.Parse("""{"type":"null"}"""))
+        };
+        return JsonSerializer.SerializeToElement(schema);
+    }
+
+    /// <summary>
+    /// 驗證任務資料結構描述的格式。
+    /// </summary>
+    /// <param name="dataSchema">要驗證的資料結構描述。</param>
+    internal static void ValidateDataSchema(JsonElement? dataSchema)
+    {
+        if (dataSchema is { } schema && (schema.ValueKind != JsonValueKind.Object ||
+            !schema.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String || type.GetString() != "object"))
+        {
+            throw new ArgumentException("DataSchema must describe an object.", nameof(dataSchema));
+        }
+    }
+
     private static Reply ParseReply(string response, JsonElement? dataSchema)
     {
         Reply reply = JsonSerializer.Deserialize<Reply>(response, JsonOptions) ?? throw new JsonException("Task response is missing.");
@@ -189,40 +223,6 @@ public sealed class CodexTaskRunner(IAppServerClient client)
             Issues = Array.AsReadOnly(reply.Issues!),
             Diagnostics = Array.AsReadOnly(diagnostics.ToArray())
         };
-    }
-
-    /// <summary>
-    /// 驗證任務資料結構描述的格式。
-    /// </summary>
-    /// <param name="dataSchema">要驗證的資料結構描述。</param>
-    internal static void ValidateDataSchema(JsonElement? dataSchema)
-    {
-        if (dataSchema is { } schema && (schema.ValueKind != JsonValueKind.Object ||
-            !schema.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String || type.GetString() != "object"))
-        {
-            throw new ArgumentException("DataSchema must describe an object.", nameof(dataSchema));
-        }
-    }
-
-    /// <summary>
-    /// 建立任務回覆使用的輸出結構描述。
-    /// </summary>
-    /// <param name="dataSchema">選用的任務資料結構描述。</param>
-    /// <returns>完整的任務輸出結構描述。</returns>
-    private static JsonElement CreateOutputSchema(JsonElement? dataSchema)
-    {
-        ValidateDataSchema(dataSchema);
-        if (dataSchema is null)
-        {
-            return OutputSchema;
-        }
-        var schema = JsonNode.Parse(OutputSchema.GetRawText())!;
-        schema["properties"]!["data"] = new JsonObject
-        {
-            ["anyOf"] = new JsonArray(JsonNode.Parse(dataSchema.Value.GetRawText()),
-                JsonNode.Parse("""{"type":"null"}"""))
-        };
-        return JsonSerializer.SerializeToElement(schema);
     }
 
     private sealed record Reply(string? State, string? Message, string[]? Questions, string[]? Issues, JsonElement Data);

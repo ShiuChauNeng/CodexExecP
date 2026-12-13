@@ -18,14 +18,17 @@ internal sealed class WorkflowRunState(AppServerWorkflowStep[] steps)
     internal IReadOnlyList<AppServerWorkflowStepResult> Results => _results;
     internal AppServerWorkflowStepResult? RetryFeedback { get; private set; }
 
+    // Prompt 與分流回呼取得固定快照，後續執行不會改變已保留的 Context。
+    internal AppServerWorkflowContext CreateContext()
+        => new(Array.AsReadOnly(_results.ToArray()),
+            new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(_threads, StringComparer.Ordinal)));
+
     internal void RecordResult(AppServerWorkflowStepResult result)
     {
         // 重試回饋只供本次執行使用。
         RetryFeedback = null;
         _results.Add(result);
     }
-
-    internal void ReplaceLastResult(AppServerWorkflowStepResult result) => _results[^1] = result;
 
     internal void RememberThread(AppServerWorkflowStep step, AppServerWorkflowStepResult result)
     {
@@ -35,7 +38,17 @@ internal sealed class WorkflowRunState(AppServerWorkflowStep[] steps)
         }
     }
 
-    internal void Advance() => _nextIndex++;
+    internal IReadOnlyList<string> GetAvailableReturnSteps()
+    {
+        var executedNames = _results.Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
+        var returnSteps = steps.Take(_nextIndex)
+            .Where(item => executedNames.Contains(item.Name))
+            .Where(item => item.Thread.Mode != AppServerThreadMode.Use || _threads.ContainsKey(item.Thread.Key!))
+            .Select(item => item.Name).ToArray();
+        return Array.AsReadOnly(returnSteps);
+    }
+
+    internal void ReplaceLastResult(AppServerWorkflowStepResult result) => _results[^1] = result;
 
     internal void MoveToStep(string target, AppServerWorkflowStepResult? feedback = null)
     {
@@ -47,20 +60,7 @@ internal sealed class WorkflowRunState(AppServerWorkflowStep[] steps)
         RetryFeedback = feedback;
     }
 
-    // Prompt 與分流回呼取得固定快照，後續執行不會改變已保留的 Context。
-    internal AppServerWorkflowContext CreateContext()
-        => new(Array.AsReadOnly(_results.ToArray()),
-            new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(_threads, StringComparer.Ordinal)));
-
-    internal IReadOnlyList<string> GetAvailableReturnSteps()
-    {
-        var executedNames = _results.Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
-        var returnSteps = steps.Take(_nextIndex)
-            .Where(item => executedNames.Contains(item.Name))
-            .Where(item => item.Thread.Mode != AppServerThreadMode.Use || _threads.ContainsKey(item.Thread.Key!))
-            .Select(item => item.Name).ToArray();
-        return Array.AsReadOnly(returnSteps);
-    }
+    internal void Advance() => _nextIndex++;
 
     /// <summary>
     /// 建立 Workflow 結束結果。

@@ -119,18 +119,6 @@ public class AppServerWorkflowStep
 
     // Methods
     /// <summary>
-    /// 根據目前工作流程內容產生提示文字。
-    /// </summary>
-    /// <param name="context">目前的工作流程內容。</param>
-    /// <returns>固定提示文字或提示產生器的結果。</returns>
-    internal virtual string CreatePrompt(AppServerWorkflowContext context)
-    {
-        string prompt = PromptFactory is null ? Prompt! : PromptFactory(context);
-        ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
-        return prompt;
-    }
-
-    /// <summary>
     /// 驗證步驟設定與工作區選項。
     /// </summary>
     /// <param name="workspaceRoot">Workflow 使用的工作區根目錄。</param>
@@ -173,5 +161,17 @@ public class AppServerWorkflowStep
         {
             throw new ArgumentOutOfRangeException(name);
         }
+    }
+
+    /// <summary>
+    /// 根據目前工作流程內容產生提示文字。
+    /// </summary>
+    /// <param name="context">目前的工作流程內容。</param>
+    /// <returns>固定提示文字或提示產生器的結果。</returns>
+    internal virtual string CreatePrompt(AppServerWorkflowContext context)
+    {
+        string prompt = PromptFactory is null ? Prompt! : PromptFactory(context);
+        ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
+        return prompt;
     }
 }

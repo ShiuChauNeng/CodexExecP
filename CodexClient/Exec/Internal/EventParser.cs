@@ -51,23 +51,6 @@ internal static class EventParser
     }
 
     /// <summary>
-    /// 從事件項目組合工具名稱。
-    /// </summary>
-    /// <param name="item">包含工具資訊的 JSON 項目。</param>
-    /// <returns>組合後的工具名稱；沒有工具資訊時回傳 <see langword="null"/>。</returns>
-    private static string? GetToolName(JsonElement item)
-    {
-        string? server = GetString(item, "server");
-        string? tool = GetString(item, "tool");
-        if (server is null)
-        {
-            return tool;
-        }
-
-        return tool is null ? server : $"{server}/{tool}";
-    }
-
-    /// <summary>
     /// 從 JSON 元素取得指定名稱的物件屬性。
     /// </summary>
     /// <param name="element">要讀取的 JSON 元素。</param>
@@ -97,6 +80,23 @@ internal static class EventParser
         }
 
         return value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    }
+
+    /// <summary>
+    /// 從事件項目組合工具名稱。
+    /// </summary>
+    /// <param name="item">包含工具資訊的 JSON 項目。</param>
+    /// <returns>組合後的工具名稱；沒有工具資訊時回傳 <see langword="null"/>。</returns>
+    private static string? GetToolName(JsonElement item)
+    {
+        string? server = GetString(item, "server");
+        string? tool = GetString(item, "tool");
+        if (server is null)
+        {
+            return tool;
+        }
+
+        return tool is null ? server : $"{server}/{tool}";
     }
 
     /// <summary>

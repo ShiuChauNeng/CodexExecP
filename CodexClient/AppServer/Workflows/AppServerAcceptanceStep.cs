@@ -73,6 +73,46 @@ public sealed class AppServerAcceptanceStep : AppServerWorkflowStep
 
     // Methods
     /// <summary>
+    /// 驗證驗收步驟的設定。
+    /// </summary>
+    /// <param name="workspaceRoot">工作流程使用的工作區根目錄。</param>
+    internal override void Validate(string workspaceRoot)
+    {
+        base.Validate(workspaceRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(RetryStep);
+        ArgumentNullException.ThrowIfNull(RequiredCriterionIds);
+        if (MaxFailures <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(MaxFailures));
+        }
+        if (MaxInconclusiveRetries < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(MaxInconclusiveRetries));
+        }
+        if (!Enum.IsDefined(OnInconclusiveLimit))
+        {
+            throw new ArgumentOutOfRangeException(nameof(OnInconclusiveLimit));
+        }
+        if (!Enum.IsDefined(FailureSeverity))
+        {
+            throw new ArgumentOutOfRangeException(nameof(FailureSeverity));
+        }
+        if (RequiredCriterionIds.Any(string.IsNullOrWhiteSpace) ||
+            RequiredCriterionIds.Distinct(StringComparer.Ordinal).Count() != RequiredCriterionIds.Count)
+        {
+            throw new ArgumentException("Required criterion IDs must be nonempty and unique.", nameof(RequiredCriterionIds));
+        }
+        if (NextStep is not null)
+        {
+            throw new ArgumentException("Acceptance steps use RetryStep and cannot also configure NextStep.", nameof(NextStep));
+        }
+        if (DataSchema is not { } schema || !JsonElement.DeepEquals(schema, AcceptanceResultSchema.Value))
+        {
+            throw new ArgumentException("Acceptance steps must use AcceptanceResultSchema.", nameof(DataSchema));
+        }
+    }
+
+    /// <summary>
     /// 產生驗收提示並附加驗收回覆規則與必要項目。
     /// </summary>
     /// <param name="context">目前的工作流程內容。</param>
@@ -119,45 +159,5 @@ public sealed class AppServerAcceptanceStep : AppServerWorkflowStep
         IReadOnlyCollection<string> criteria = RequiredCriterionIds.Count > 0 ? RequiredCriterionIds : knownCriterionIds;
 
         return result.DecideValidated(criteria, FailureSeverity);
-    }
-
-    /// <summary>
-    /// 驗證驗收步驟的設定。
-    /// </summary>
-    /// <param name="workspaceRoot">工作流程使用的工作區根目錄。</param>
-    internal override void Validate(string workspaceRoot)
-    {
-        base.Validate(workspaceRoot);
-        ArgumentException.ThrowIfNullOrWhiteSpace(RetryStep);
-        ArgumentNullException.ThrowIfNull(RequiredCriterionIds);
-        if (MaxFailures <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(MaxFailures));
-        }
-        if (MaxInconclusiveRetries < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(MaxInconclusiveRetries));
-        }
-        if (!Enum.IsDefined(OnInconclusiveLimit))
-        {
-            throw new ArgumentOutOfRangeException(nameof(OnInconclusiveLimit));
-        }
-        if (!Enum.IsDefined(FailureSeverity))
-        {
-            throw new ArgumentOutOfRangeException(nameof(FailureSeverity));
-        }
-        if (RequiredCriterionIds.Any(string.IsNullOrWhiteSpace) ||
-            RequiredCriterionIds.Distinct(StringComparer.Ordinal).Count() != RequiredCriterionIds.Count)
-        {
-            throw new ArgumentException("Required criterion IDs must be nonempty and unique.", nameof(RequiredCriterionIds));
-        }
-        if (NextStep is not null)
-        {
-            throw new ArgumentException("Acceptance steps use RetryStep and cannot also configure NextStep.", nameof(NextStep));
-        }
-        if (DataSchema is not { } schema || !JsonElement.DeepEquals(schema, AcceptanceResultSchema.Value))
-        {
-            throw new ArgumentException("Acceptance steps must use AcceptanceResultSchema.", nameof(DataSchema));
-        }
     }
 }

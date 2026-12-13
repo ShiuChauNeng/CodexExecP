@@ -73,6 +73,42 @@ public sealed class ConsoleWorkflowResultReporter
     }
 
     /// <summary>
+    /// 顯示停止步驟與原因；手動建立的結果未提供原因時，退回錯誤訊息或明確提示。
+    /// </summary>
+    private static void ReportStopReason(AppServerWorkflowResult result)
+    {
+        ConsoleWorkflowOutput.WriteLine($"停止步驟：{result.FailedStep ?? "未提供"}");
+        string reason = $"停止原因：{result.StopReason ?? result.Error?.Message ?? "未提供停止原因。"}";
+        var kind = result.StopMessageKind ?? (result.Error is null ? AppServerWorkflowMessageKind.Warning : AppServerWorkflowMessageKind.Error);
+        ConsoleWorkflowOutput.WriteMessageLine(reason, kind);
+    }
+
+    /// <summary>
+    /// 依步驟完成、接受與驗收結果，取得顯示標籤及顏色。
+    /// </summary>
+    internal static (string Text, AppServerWorkflowMessageKind Kind) GetStatus(AppServerWorkflowStepResult step)
+    {
+        if (!step.Completed)
+        {
+            return ("[執行失敗]", AppServerWorkflowMessageKind.Error);
+        }
+        if (step.Intervention?.Action == AcceptanceInterventionAction.Waive)
+        {
+            return ("[已豁免]", AppServerWorkflowMessageKind.Warning);
+        }
+        if (step.Accepted)
+        {
+            return ("[通過]", step.HasIssues ? AppServerWorkflowMessageKind.Warning : AppServerWorkflowMessageKind.Success);
+        }
+        return step.AcceptanceDecision switch
+        {
+            AcceptanceDecision.NeedsRevision => ("[需修正]", AppServerWorkflowMessageKind.Warning),
+            AcceptanceDecision.Inconclusive => ("[無法判定]", AppServerWorkflowMessageKind.Warning),
+            _ => ("[未通過]", step.HasIssues ? AppServerWorkflowMessageKind.Warning : AppServerWorkflowMessageKind.Error)
+        };
+    }
+
+    /// <summary>
     /// 在需修正的驗收紀錄下列出當輪 Findings，沒有對應 Finding 的失敗項目則以證據補充。
     /// 這是當輪歷程，不代表後續驗收通過後仍未修復。
     /// </summary>
@@ -128,17 +164,6 @@ public sealed class ConsoleWorkflowResultReporter
     }
 
     /// <summary>
-    /// 顯示停止步驟與原因；手動建立的結果未提供原因時，退回錯誤訊息或明確提示。
-    /// </summary>
-    private static void ReportStopReason(AppServerWorkflowResult result)
-    {
-        ConsoleWorkflowOutput.WriteLine($"停止步驟：{result.FailedStep ?? "未提供"}");
-        string reason = $"停止原因：{result.StopReason ?? result.Error?.Message ?? "未提供停止原因。"}";
-        var kind = result.StopMessageKind ?? (result.Error is null ? AppServerWorkflowMessageKind.Warning : AppServerWorkflowMessageKind.Error);
-        ConsoleWorkflowOutput.WriteMessageLine(reason, kind);
-    }
-
-    /// <summary>
     /// 列出已確認需求決策的筆數、來源、確認時間、問題與回答。
     /// </summary>
     private static void ReportDecisions(IReadOnlyList<AppServerWorkflowDecision> decisions)
@@ -150,30 +175,5 @@ public sealed class ConsoleWorkflowResultReporter
             ConsoleWorkflowOutput.WriteQuestionLine($"問題：{decision.Question}");
             ConsoleWorkflowOutput.WriteLine($"回答：{decision.Answer}");
         }
-    }
-
-    /// <summary>
-    /// 依步驟完成、接受與驗收結果，取得顯示標籤及顏色。
-    /// </summary>
-    internal static (string Text, AppServerWorkflowMessageKind Kind) GetStatus(AppServerWorkflowStepResult step)
-    {
-        if (!step.Completed)
-        {
-            return ("[執行失敗]", AppServerWorkflowMessageKind.Error);
-        }
-        if (step.Intervention?.Action == AcceptanceInterventionAction.Waive)
-        {
-            return ("[已豁免]", AppServerWorkflowMessageKind.Warning);
-        }
-        if (step.Accepted)
-        {
-            return ("[通過]", step.HasIssues ? AppServerWorkflowMessageKind.Warning : AppServerWorkflowMessageKind.Success);
-        }
-        return step.AcceptanceDecision switch
-        {
-            AcceptanceDecision.NeedsRevision => ("[需修正]", AppServerWorkflowMessageKind.Warning),
-            AcceptanceDecision.Inconclusive => ("[無法判定]", AppServerWorkflowMessageKind.Warning),
-            _ => ("[未通過]", step.HasIssues ? AppServerWorkflowMessageKind.Warning : AppServerWorkflowMessageKind.Error)
-        };
     }
 }

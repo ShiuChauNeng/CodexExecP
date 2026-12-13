@@ -143,6 +143,18 @@ public sealed class CodexAppServerClient : IAsyncDisposable, IAppServerClient
     }
 
     /// <summary>
+    /// 確認 Client 已完成 App Server 初始化。
+    /// </summary>
+    private void EnsureInitialized()
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        if (!_initialized)
+        {
+            throw new InvalidOperationException("App Server has not been initialized.");
+        }
+    }
+
+    /// <summary>
     /// 在指定 thread 執行一個 turn。
     /// </summary>
     /// <param name="threadId">目標 thread 識別碼。</param>
@@ -270,18 +282,6 @@ public sealed class CodexAppServerClient : IAsyncDisposable, IAppServerClient
         });
         _requestLogger.LogDebug("Codex App Server request. ThreadId: {ThreadId}{NewLine}Prompt:{NewLine}{Prompt}{NewLine}Parameters (excluding input):{NewLine}{Request}",
             threadId, Environment.NewLine, Environment.NewLine, prompt, Environment.NewLine, Environment.NewLine, request);
-    }
-
-    /// <summary>
-    /// 確認 Client 已完成 App Server 初始化。
-    /// </summary>
-    private void EnsureInitialized()
-    {
-        ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        if (!_initialized)
-        {
-            throw new InvalidOperationException("App Server has not been initialized.");
-        }
     }
 
     /// <summary>

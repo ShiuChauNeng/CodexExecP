@@ -63,22 +63,6 @@ internal sealed class WorkflowProgressScope : IAsyncDisposable
     }
 
     /// <summary>
-    /// 決定步驟結果的顯示分類，與既有狀態及接受條件分開。
-    /// </summary>
-    private static AppServerWorkflowMessageKind GetStepMessageKind(AppServerWorkflowStepResult result)
-    {
-        if (result.Error is not null)
-        {
-            return AppServerWorkflowMessageKind.Error;
-        }
-        if (result.HasIssues || !result.Accepted)
-        {
-            return AppServerWorkflowMessageKind.Warning;
-        }
-        return AppServerWorkflowMessageKind.Success;
-    }
-
-    /// <summary>
     /// 依步驟錯誤、接受條件與驗收決策取得進度狀態。
     /// </summary>
     private static AppServerWorkflowStatus GetStepStatus(AppServerWorkflowStepResult result)
@@ -125,6 +109,22 @@ internal sealed class WorkflowProgressScope : IAsyncDisposable
             return $"步驟完成，保留 {result.Execution!.Issues.Count} 個問題。";
         }
         return "步驟完成。";
+    }
+
+    /// <summary>
+    /// 決定步驟結果的顯示分類，與既有狀態及接受條件分開。
+    /// </summary>
+    private static AppServerWorkflowMessageKind GetStepMessageKind(AppServerWorkflowStepResult result)
+    {
+        if (result.Error is not null)
+        {
+            return AppServerWorkflowMessageKind.Error;
+        }
+        if (result.HasIssues || !result.Accepted)
+        {
+            return AppServerWorkflowMessageKind.Warning;
+        }
+        return AppServerWorkflowMessageKind.Success;
     }
 
     /// <summary>
