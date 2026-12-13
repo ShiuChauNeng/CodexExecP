@@ -122,7 +122,7 @@ public sealed class AppServerWorkflow
         try
         {
             progress = new(_progress, ProgressInterval);
-            progress.Update(AppServerWorkflowStatus.Starting, "開始執行，檢查 Workflow 設定。");
+            progress.Update(AppServerWorkflowStatus.Starting, "開始執行，檢查流程設定。");
             cancellationToken.ThrowIfCancellationRequested();
 
             AppServerWorkflowStep[] steps;
@@ -132,16 +132,17 @@ public sealed class AppServerWorkflow
             }
             ValidatePlan(steps);
 
-            return await RunStepsAsync(steps, progress, cancellationToken);
+            var result = await RunStepsAsync(steps, progress, cancellationToken);
+            return result with { Elapsed = progress.Elapsed };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            progress?.Update(AppServerWorkflowStatus.Cancelled, "Workflow 已取消。");
+            progress?.Update(AppServerWorkflowStatus.Cancelled, "流程已中止（已取消）。");
             throw;
         }
         catch (Exception ex)
         {
-            progress?.Update(AppServerWorkflowStatus.Faulted, $"Workflow 發生錯誤：{ex.Message}");
+            progress?.Update(AppServerWorkflowStatus.Faulted, $"流程發生錯誤：{ex.Message}");
             throw;
         }
         finally
@@ -217,6 +218,7 @@ public sealed class AppServerWorkflow
             cancellationToken.ThrowIfCancellationRequested();
 
             var step = state.CurrentStep;
+            progress.BeginStep(step.Name, state.StepPosition, steps.Length);
             var result = await _stepExecutor.ExecuteAsync(
                 step, state.CreateContext(), progress, cancellationToken,
                 acceptanceTracker.GetKnownCriterionIds(step.Name), state.RetryFeedback);
@@ -231,7 +233,7 @@ public sealed class AppServerWorkflow
                 string reason = result.Error is not null
                     ? $"步驟執行或驗證失敗：{result.Error.Message}"
                     : $"步驟有未解決問題：{string.Join("；", result.Execution!.Issues)}";
-                progress.Update(AppServerWorkflowStatus.Stopped, $"Workflow 停止於 {step.Name}。", step.Name, result.ThreadId,
+                progress.Update(AppServerWorkflowStatus.Stopped, $"流程停止於 {step.Name}。", step.Name, result.ThreadId,
                     messageKind: result.Error is null ? AppServerWorkflowMessageKind.Warning : AppServerWorkflowMessageKind.Error);
                 return state.Finish(false, step.Name, result.Error, reason);
             }
@@ -269,7 +271,8 @@ public sealed class AppServerWorkflow
             if (step.OnInconclusiveLimit == InconclusiveLimitAction.AskUser)
             {
                 result = await WorkflowAcceptanceIntervention.ResolveAsync(step, result,
-                    state.GetAvailableReturnSteps(), _answerQuestionsAsync, progress, cancellationToken);
+                    state.GetAvailableReturnSteps(), acceptanceTracker.GetKnownCriterionIds(step.Name)!,
+                    _answerQuestionsAsync, progress, cancellationToken);
                 state.ReplaceLastResult(result);
                 var (retryStep, stopReason) = WorkflowAcceptanceIntervention.ResolveAction(result, progress);
                 if (stopReason is not null)
@@ -356,7 +359,7 @@ public sealed class AppServerWorkflow
             return state.Finish(false, first.Name, stopReason: reason);
         }
 
-        progress.Update(AppServerWorkflowStatus.Completed, $"Workflow 已完成，共 {state.Results.Count} 個步驟。");
+        progress.Update(AppServerWorkflowStatus.Completed, $"流程已完成，共執行 {state.Results.Count} 次步驟。");
 
         return state.Finish(true, null);
     }

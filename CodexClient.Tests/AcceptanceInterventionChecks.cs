@@ -36,6 +36,7 @@ internal static class AcceptanceInterventionChecks
             Assert(waived.AcceptanceDecision == AcceptanceDecision.Inconclusive && waived.Accepted && waived.Intervention?.Action == AcceptanceInterventionAction.Waive);
             Assert(waived.Intervention!.ConfirmedAt != default && waived.FailureCount == 0 && waived.InconclusiveCount == 3);
             Assert(ConsoleWorkflowResultReporter.GetStatus(waived).Text == "[已豁免]");
+            Assert(Render(result).Contains("執行結果：完成但有警告") && Render(result).Contains("已豁免 1 個"));
             Assert(Render(result).Contains(waived.Intervention.Reason));
         });
         await Check("one manual recheck receives the instruction on the same thread", async () =>
@@ -55,6 +56,7 @@ internal static class AcceptanceInterventionChecks
             int inputs = 0;
             var result = await Workflow(client, (_, _) => ++inputs == 1 ? Answer("1", "Check another source.") : Answer("4", "Stop here."))
                 .Add(new("Implement", "[implement]")).Add(Review()).RunAsync();
+            Assert(Render(result).Contains("執行結果：已中止"));
             Assert(!result.Succeeded && inputs == 2 && client.Reviews == 2 && result.Steps.Last().InconclusiveCount == 2);
             Assert(result.Steps[1].Intervention?.Action == AcceptanceInterventionAction.RetryAcceptance && result.StopReason!.Contains("Stop here."));
         });
@@ -128,6 +130,7 @@ internal static class AcceptanceInterventionChecks
             var result = await Workflow(client, (_, _) => ++inputs == 1 ? Answer("3", "Waive this assessment only.") : Answer("4"))
                 .Add(new("Implement", "[implement]")).Add(Review())
                 .Add(new AppServerWorkflowStep("Route", "[route]") { NextStep = _ => ++visits == 1 ? "Review" : null }).RunAsync();
+            Assert(Render(result).Contains("執行結果：已中止"));
             Assert(!result.Succeeded && inputs == 2 && result.Steps.Last().Intervention?.Action == AcceptanceInterventionAction.Stop);
             Assert(!result.Steps.Last().Accepted && result.Steps.Last().InconclusiveCount == 2);
         });
@@ -164,6 +167,40 @@ internal static class AcceptanceInterventionChecks
                     OnInconclusiveLimit = InconclusiveLimitAction.AskUser
                 }).RunAsync();
             Assert(!issues.Succeeded && issues.Error is null && issues.Steps.Last().InconclusiveCount == 0);
+        });
+        await Check("console numbers questions, lists missing evidence and supports back and numbered destinations", async () =>
+        {
+            var input = Console.In;
+            var output = Console.Out;
+            using var text = new StringWriter();
+            try
+            {
+                Console.SetOut(text);
+                var handler = new ConsoleWorkflowInputHandler { EnableNotifications = false };
+                Console.SetIn(new StringReader(" A \nB\n"));
+                var answers = await handler.AnswerAsync(new("Plan", "t", "1", "Details", ["First", "Second"]));
+                Assert(answers.SequenceEqual([" A ", "B"]));
+                Assert(text.ToString().Contains("[1/2] First") && text.ToString().Contains("[2/2] Second"));
+
+                Console.SetIn(new StringReader("2\nDiscard\n0\n2\nFix\n9\n2\n4\n"));
+                var client = new Client();
+                var run = await Workflow(client, (request, _) => handler.AnswerAsync(request))
+                    .Add(new("Plan", "plan")).Add(new("Implement", "[implement]"))
+                    .Add(new AppServerAcceptanceStep("Review", "[review]")
+                    {
+                        RequiredCriterionIds = ["SPEC-001", "SPEC-002"], RetryStep = "Implement",
+                        MaxInconclusiveRetries = 0, OnInconclusiveLimit = InconclusiveLimitAction.AskUser
+                    }).RunAsync();
+                Assert(run.Steps[2].Intervention is { TargetStep: "Implement", Reason: "Fix" });
+                Assert(run.Steps[^1].Intervention?.Action == AcceptanceInterventionAction.Stop);
+                Assert(text.ToString().Contains("[SPEC-001] 尚未確認：Evidence") &&
+                    text.ToString().Contains("[SPEC-002] 未回報必要項目") && !text.ToString().Contains("review.md"));
+            }
+            finally
+            {
+                Console.SetIn(input);
+                Console.SetOut(output);
+            }
         });
         await Check("console validates choices, reasons and targets without changing ordinary answers", async () =>
         {

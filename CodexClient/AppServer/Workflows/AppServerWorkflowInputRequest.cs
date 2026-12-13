@@ -15,6 +15,8 @@ public sealed record AppServerWorkflowInputRequest(
     string Message,
     IReadOnlyList<string> Questions)
 {
+    internal IReadOnlyCollection<string> RequiredCriteria { get; init; } = [];
+
     /// <summary>
     /// 補查達上限的驗收結果；非 null 時回傳三個字串：選項 1 補查／2 返回／3 豁免／4 停止、說明、返回步驟。
     /// 除停止外均須填寫說明，僅返回需要目標名稱；不使用的欄位回傳空字串。

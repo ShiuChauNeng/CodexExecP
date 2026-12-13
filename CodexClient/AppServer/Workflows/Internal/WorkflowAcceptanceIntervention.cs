@@ -12,6 +12,7 @@ internal static class WorkflowAcceptanceIntervention
     /// </summary>
     internal static async Task<AppServerWorkflowStepResult> ResolveAsync(AppServerAcceptanceStep step,
         AppServerWorkflowStepResult result, IReadOnlyList<string> returnSteps,
+        IReadOnlyCollection<string> knownCriteria,
         Func<AppServerWorkflowInputRequest, CancellationToken, Task<IReadOnlyList<string>>> answerAsync,
         WorkflowProgressScope progress, CancellationToken cancellationToken)
     {
@@ -39,7 +40,8 @@ internal static class WorkflowAcceptanceIntervention
                 ["1 補充說明後再驗收　2 返回指定步驟　3 豁免本次驗收並繼續　4 停止流程"])
             {
                 InconclusiveResult = result,
-                ReturnStepNames = returnSteps
+                ReturnStepNames = returnSteps,
+                RequiredCriteria = (step.RequiredCriterionIds.Count > 0 ? step.RequiredCriterionIds : knownCriteria).ToArray()
             };
             var answers = await answerAsync(request, inputCancellation.Token).WaitAsync(inputCancellation.Token);
             inputCancellation.Token.ThrowIfCancellationRequested();

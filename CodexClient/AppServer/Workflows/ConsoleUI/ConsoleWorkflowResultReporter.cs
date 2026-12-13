@@ -15,9 +15,10 @@ public sealed class ConsoleWorkflowResultReporter
     {
         ArgumentNullException.ThrowIfNull(result);
         ConsoleWorkflowOutput.WriteLine("=================================", ConsoleColor.DarkGray);
-        ConsoleWorkflowOutput.Write("執行結果：");
-        ConsoleWorkflowOutput.WriteLine(result.Succeeded ? "成功" : "失敗",
-            result.Succeeded ? ConsoleColor.Green : ConsoleColor.Red);
+        var latest = result.Steps.GroupBy(step => step.Name, StringComparer.Ordinal)
+            .Select(group => group.Last()).ToArray();
+        var issues = latest.Where(step => step.HasIssues).ToArray();
+        ReportSummary(result, latest, issues.Sum(step => step.Execution!.Issues.Count));
         if (!result.Succeeded)
         {
             ReportStopReason(result);
@@ -68,8 +69,50 @@ public sealed class ConsoleWorkflowResultReporter
             }
         }
         ConsoleWorkflowOutput.WriteLine("");
-        ReportIssues(result.Steps);
+        ReportIssues(issues);
         ReportDecisions(result.Decisions);
+    }
+
+    private static void ReportSummary(AppServerWorkflowResult result,
+        IReadOnlyList<AppServerWorkflowStepResult> latest, int issueCount)
+    {
+        bool stopped = result.Steps.LastOrDefault()?.Intervention?.Action == AcceptanceInterventionAction.Stop;
+        int waived = latest.Count(step => step.Intervention?.Action == AcceptanceInterventionAction.Waive);
+        ConsoleWorkflowOutput.Write("執行結果：");
+        if (!result.Succeeded)
+        {
+            ConsoleWorkflowOutput.WriteLine(stopped ? "已中止" : "執行失敗", stopped ? ConsoleColor.Yellow : ConsoleColor.Red);
+        }
+        else if (waived > 0 || issueCount > 0)
+        {
+            ConsoleWorkflowOutput.WriteOrangeLine("完成但有警告");
+        }
+        else
+        {
+            ConsoleWorkflowOutput.WriteLine("成功", ConsoleColor.Green);
+        }
+
+        var steps = result.Steps;
+        int rechecks = 0;
+        for (int i = 1; i < steps.Count; i++)
+        {
+            if (steps[i - 1].AcceptanceDecision == AcceptanceDecision.Inconclusive && steps[i - 1].Name == steps[i].Name)
+            {
+                rechecks++;
+            }
+        }
+        string time = result.Elapsed is { } elapsed ? $"總耗時：{ConsoleTextFormatter.FormatDuration(elapsed)} | " : "";
+        ConsoleWorkflowOutput.WriteLine($"{time}執行步驟：{steps.Count} 次 | 未解決問題共 {issueCount} 項");
+        int failures = steps.Count(step => step.AcceptanceDecision == AcceptanceDecision.NeedsRevision);
+        int interventions = steps.Count(step => step.Intervention is not null);
+        ConsoleWorkflowOutput.WriteLine($"驗收失敗 {failures} 次 | 補查 {rechecks} 次 | 人工介入 {interventions} 次");
+        var assessments = latest.Where(step => step.AcceptanceDecision is not null).ToArray();
+        if (assessments.Length > 0)
+        {
+            int passed = assessments.Count(step => step.Accepted && step.AcceptanceDecision == AcceptanceDecision.Passed);
+            ConsoleWorkflowOutput.WriteLine($"最終驗收：{passed}/{assessments.Length} 個驗收步驟通過 | 已豁免 {waived} 個");
+        }
+        ConsoleWorkflowOutput.WriteLine("---------------------------------", ConsoleColor.DarkGray);
     }
 
     /// <summary>
@@ -123,7 +166,7 @@ public sealed class ConsoleWorkflowResultReporter
         string prefix = new(' ', indentation);
         foreach (var finding in acceptance.Findings)
         {
-            ConsoleWorkflowOutput.WriteOrangeLine($"{prefix}需修正問題：[{finding.Severity}] {finding.Message}");
+            ConsoleWorkflowOutput.WriteOrangeLine($"{prefix}需修正問題：[{ConsoleTextFormatter.FormatSeverity(finding.Severity)}] {finding.Message}");
         }
 
         var describedCriteria = acceptance.Findings.Where(finding => finding.CriterionId is not null)
@@ -143,17 +186,13 @@ public sealed class ConsoleWorkflowResultReporter
     /// </summary>
     private static void ReportIssues(IReadOnlyList<AppServerWorkflowStepResult> steps)
     {
-        var latestStepsWithIssues = steps.GroupBy(step => step.Name, StringComparer.Ordinal)
-            .Select(group => group.Last())
-            .Where(step => step.HasIssues)
-            .ToArray();
-        if (latestStepsWithIssues.Length == 0)
+        if (steps.Count == 0)
         {
             return;
         }
 
         ConsoleWorkflowOutput.WriteOrangeLine("未解決問題：");
-        foreach (var step in latestStepsWithIssues)
+        foreach (var step in steps)
         {
             foreach (string issue in step.Execution!.Issues)
             {

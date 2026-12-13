@@ -70,7 +70,7 @@ internal sealed class WorkflowStepExecutor
             threadId = ResolveThreadId(step, context);
             string prompt = WorkflowPromptBuilder.Create(step, context, threadId, knownCriterionIds, acceptanceFeedback);
 
-            progress.Update(AppServerWorkflowStatus.CreatingThread, threadId is not null ? "準備使用既有 thread。" : "正在建立 thread。", step.Name, threadId);
+            progress.Update(AppServerWorkflowStatus.CreatingThread, threadId is not null ? "準備沿用既有對話。" : "正在建立對話。", step.Name, threadId);
             threadId ??= await _client.StartThreadAsync(_workspaceRoot, token).WaitAsync(token);
             ArgumentException.ThrowIfNullOrWhiteSpace(threadId);
 

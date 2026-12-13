@@ -4,15 +4,13 @@ using CodexClient.AppServer.Workflows;
 using CodexClient.AppServer.Workflows.ConsoleUI;
 using CodexClient.Models;
 using Microsoft.Extensions.Logging;
-using System.Diagnostics;
 
-
-Stopwatch stopwatch = new Stopwatch();
-stopwatch.Start();
 try
 {
     var applicationId = "CodexController";
     bool logRequests = false;
+    string workspaceRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "TestProj");
+    Directory.CreateDirectory(workspaceRoot);
 
     // 設定 Log
     using ILoggerFactory loggerFactory = LoggerFactory.Create(builder =>
@@ -38,14 +36,13 @@ try
         Sandbox = CodexSandboxMode.WorkspaceWrite,
         Model = CodexModels.Gpt61Sol
     };
-    string workspaceRoot = @"C:\Users\User\Desktop\TestProj";
     var workflow = new AppServerWorkflow(client, workspaceRoot, handler.AnswerAsync, reporter);
 
     Console.WriteLine($"測試工作區：{workspaceRoot}");
     Console.WriteLine("本次使用 InconclusiveDemo.Spec.md、InconclusiveDemo.Result.txt、InconclusiveDemo.Evidence.txt、InconclusiveDemo.Acceptance.md。");
     Console.WriteLine("Spec 會刪除本範例的舊證據檔，確保每次重新執行都能測試人工處理選單。");
-    Console.WriteLine("選 1：輸入「再次確認證據檔是否存在；不存在就維持 NotEvaluated」，可觀察再次詢問。");
-    Console.WriteLine("選 2：輸入「建立 InconclusiveDemo.Evidence.txt，內容為 VERIFIED」，返回步驟輸入 Implement，可觀察補齊後通過。");
+    Console.WriteLine("選 1：輸入「再次確認證據檔是否存在；不存在就維持無法判定」，可觀察再次詢問。");
+    Console.WriteLine("選 2：輸入「建立 InconclusiveDemo.Evidence.txt，內容為 VERIFIED」，返回步驟可輸入編號或 Implement，可觀察補齊後通過。");
     Console.WriteLine("選 3：填寫豁免原因，觀察已豁免與後續 CodingStyle；選 4：觀察流程停止。");
 
     workflow
@@ -114,12 +111,11 @@ try
     var resultReporter = new ConsoleWorkflowResultReporter();
     resultReporter.Report(result);
 
-    stopwatch.Stop();
 
     string? discussionChoice = null;
     if (!client.IsDisposed)
     {
-        Console.Write("是否進入討論環節？[Y/N] ");
+        Console.Write("是否進入討論？[Y] 是，其他輸入或 Enter 結束：");
         discussionChoice = (await ConsoleWorkflowInputHandler.ReadLineAsync())?.Trim();
     }
     if (string.Equals(discussionChoice, "Y", StringComparison.OrdinalIgnoreCase))
@@ -143,5 +139,3 @@ catch (Exception ex)
 {
     Console.WriteLine(ex.Message);
 }
-stopwatch.Stop();
-Console.WriteLine("Spend time : " + stopwatch.ElapsedMilliseconds);

@@ -39,7 +39,7 @@ public sealed class ConsoleWorkflowProgressReporter : IProgress<AppServerWorkflo
 
         _waiting = null;
         _waitingLineKey = null;
-        string name = progress.StepName ?? "Workflow";
+        string name = FormatStep(progress);
         string line = $"[{progress.Timestamp:HH:mm:ss}] [{name}] {progress.Message}（{FormatTiming(progress)}）";
         ConsoleWorkflowOutput.WriteMessageLine(line, GetMessageKind(progress));
     }
@@ -59,18 +59,30 @@ public sealed class ConsoleWorkflowProgressReporter : IProgress<AppServerWorkflo
         }
 
         DateTimeOffset timestamp = Console.IsOutputRedirected ? progress.Timestamp : _waiting!.Timestamp;
-        string name = progress.StepName ?? "Workflow";
+        string name = FormatStep(progress);
         string line = $"[{timestamp:HH:mm:ss}] [{name}] {progress.Message}（{FormatTiming(progress)}）";
         ConsoleWorkflowOutput.WriteMessageProgressLine(_waitingLineKey!, line, GetMessageKind(progress));
     }
 
+    private static string FormatStep(AppServerWorkflowProgress progress)
+        => progress.StepTiming is { } timing
+            ? $"{timing.Position:D2}/{timing.Count:D2} {progress.StepName}"
+            : progress.StepName ?? "流程";
+
     /// <summary>
-    /// 顯示流程累計時間；步驟結束時另外列出該次執行的總耗時。
+    /// 顯示本次步驟與流程累計時間，步驟結束時採用實際耗時。
     /// </summary>
     private static string FormatTiming(AppServerWorkflowProgress progress)
-        => progress.StepDuration is { } duration
-            ? $"本次步驟耗時{ConsoleTextFormatter.FormatDuration(duration)}，累計{ConsoleTextFormatter.FormatDuration(progress.Elapsed)}"
-            : $"累計{ConsoleTextFormatter.FormatDuration(progress.Elapsed)}";
+    {
+        string total = $"累計{ConsoleTextFormatter.FormatDuration(progress.Elapsed)}";
+        if (progress.StepDuration is { } duration)
+        {
+            return $"本次步驟耗時{ConsoleTextFormatter.FormatDuration(duration)}，{total}";
+        }
+        return progress.StepTiming is { } timing
+            ? $"本步驟{ConsoleTextFormatter.FormatDuration(progress.Elapsed - timing.StartedAt)}，{total}"
+            : total;
+    }
 
     /// <summary>
     /// 優先使用明確的顯示分類；未指定時相容舊狀態與耗時判斷，心跳不覆寫分類。

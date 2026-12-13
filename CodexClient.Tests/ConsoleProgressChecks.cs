@@ -102,6 +102,15 @@ internal static class ConsoleProgressChecks
         {
             Console.SetOut(output);
             var reporter = new ConsoleWorkflowProgressReporter { EnableNotifications = false };
+            var running = new AppServerWorkflowProgress(DateTimeOffset.Now, AppServerWorkflowStatus.Running,
+                "Review", "demo", "等待", TimeSpan.FromSeconds(75)) { StepTiming = (2, 4, TimeSpan.FromSeconds(60)) };
+            reporter.Report(running with { IsHeartbeat = true });
+            reporter.Report(running with { StepTiming = (2, 4, running.Elapsed) });
+            if (!output.ToString().Contains("[02/04 Review] 等待（本步驟0分15秒，累計1分15秒）") ||
+                !output.ToString().Contains("本步驟0分0秒，累計1分15秒"))
+            {
+                throw new Exception("Expected per-attempt timing and declared position on progress updates.");
+            }
             var cases = new (double Seconds, string Expected)[]
             {
                 (0, "累計0分0秒"), (59.9, "累計0分59秒"), (60, "累計1分0秒"),

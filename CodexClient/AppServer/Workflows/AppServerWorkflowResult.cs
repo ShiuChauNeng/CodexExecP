@@ -10,6 +10,8 @@ public sealed record AppServerWorkflowResult(
     IReadOnlyList<AppServerWorkflowStepResult> Steps,
     IReadOnlyDictionary<string, string> Threads)
 {
+    internal TimeSpan? Elapsed { get; init; }
+
     /// <summary>
     /// 流程控制或步驟錯誤；因 StopOnIssues、無法完成驗收或結尾驗收檢查停止時可為 null。
     /// </summary>

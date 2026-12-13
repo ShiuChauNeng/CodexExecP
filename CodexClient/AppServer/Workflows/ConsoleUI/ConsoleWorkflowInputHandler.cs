@@ -1,3 +1,5 @@
+using CodexClient.Acceptance;
+
 namespace CodexClient.AppServer.Workflows.ConsoleUI;
 
 public sealed class ConsoleWorkflowInputHandler
@@ -29,8 +31,13 @@ public sealed class ConsoleWorkflowInputHandler
         }
 
         var answers = new List<string>();
-        foreach (string question in request.Questions)
+        for (int i = 0; i < request.Questions.Count; i++)
         {
+            string question = request.Questions[i];
+            if (!request.IsDiscussion && !request.IsDecisionConfirmation)
+            {
+                question = $"[{i + 1}/{request.Questions.Count}] {question}";
+            }
             WriteQuestion(question, request.IsDecisionConfirmation);
             string answer = await ReadAnswerAsync(request.IsDecisionConfirmation, cancellationToken, request.IsDiscussion);
             cancellationToken.ThrowIfCancellationRequested();
@@ -44,6 +51,25 @@ public sealed class ConsoleWorkflowInputHandler
     /// </summary>
     private static void WriteHeader(AppServerWorkflowInputRequest request)
     {
+        if (request.InconclusiveResult is { } result)
+        {
+            ConsoleWorkflowOutput.WriteQuestionLine($"[{request.StepName}] 驗收需要人工處理");
+            ConsoleWorkflowOutput.WriteLine($"驗收無法判定，已達補查上限（共 {result.InconclusiveCount} 次無法判定）。");
+            ConsoleWorkflowOutput.WriteLine(result.Execution?.Message ?? request.Message);
+            if (result.Execution?.Data is not null)
+            {
+                var checks = result.GetData<AcceptanceResult>().Checks;
+                foreach (var check in checks.Where(check => check.Status == AcceptanceCheckStatus.NotEvaluated))
+                {
+                    ConsoleWorkflowOutput.WriteOrangeLine($"  [{check.CriterionId}] 尚未確認：{check.Evidence}");
+                }
+                foreach (string missing in request.RequiredCriteria.Except(checks.Select(check => check.CriterionId), StringComparer.Ordinal))
+                {
+                    ConsoleWorkflowOutput.WriteOrangeLine($"  [{missing}] 未回報必要項目");
+                }
+            }
+            return;
+        }
         if (request.IsDiscussion)
         {
             ConsoleWorkflowOutput.WriteQuestionLine($"[{request.StepName}] 討論結果：");
@@ -65,43 +91,63 @@ public sealed class ConsoleWorkflowInputHandler
     private static async Task<IReadOnlyList<string>> ReadInterventionAsync(AppServerWorkflowInputRequest request,
         CancellationToken cancellationToken)
     {
-        ConsoleWorkflowOutput.WriteQuestionLine(request.Questions[0]);
-        string choice;
-        do
+        var names = request.ReturnStepNames;
+        while (true)
         {
-            choice = (await ReadAnswerAsync(false, cancellationToken)).Trim();
-            if (choice is not ("1" or "2" or "3" or "4"))
+            ConsoleWorkflowOutput.WriteQuestionLine("[1] 補充說明並重新驗收");
+            ConsoleWorkflowOutput.WriteQuestionLine(names.Count > 0 ? "[2] 返回先前步驟修正" : "[2] 無可返回的步驟（不可用）");
+            ConsoleWorkflowOutput.WriteQuestionLine("[3] 豁免並繼續（仍保留無法判定）");
+            ConsoleWorkflowOutput.WriteQuestionLine("[4] 停止流程");
+            string choice = (await ReadAnswerAsync(false, cancellationToken, prompt: "請選擇 [1-4]：")).Trim();
+            if (choice == "4")
             {
-                ConsoleWorkflowOutput.WriteQuestionLine("請輸入 1、2、3 或 4。");
+                return [choice, "", ""];
             }
-            else if (choice == "2" && request.ReturnStepNames.Count == 0)
+            if (choice is not ("1" or "2" or "3") || choice == "2" && names.Count == 0)
             {
-                ConsoleWorkflowOutput.WriteQuestionLine("沒有可返回的先前步驟，請改選其他方式。");
+                ConsoleWorkflowOutput.WriteQuestionLine("請選擇可用的選項。");
+                continue;
             }
-        }
-        while (choice is not ("1" or "2" or "3" or "4") || choice == "2" && request.ReturnStepNames.Count == 0);
 
-        if (choice == "4")
-        {
-            return [choice, "", ""];
-        }
-        ConsoleWorkflowOutput.WriteQuestionLine(choice == "3" ? "請說明豁免原因（本次驗收仍保留無法判定）：" : "請提供補充說明或處理指示：");
-        string reason = await ReadAnswerAsync(false, cancellationToken);
-        string target = "";
-        if (choice == "2")
-        {
-            ConsoleWorkflowOutput.WriteQuestionLine($"請輸入返回步驟名稱：{string.Join("、", request.ReturnStepNames)}");
-            do
+            string reason = await ReadAnswerAsync(false, cancellationToken,
+                prompt: choice == "3" ? "請說明豁免原因：" : "請提供補充說明或處理指示：");
+            if (choice != "2")
             {
-                target = (await ReadAnswerAsync(false, cancellationToken)).Trim();
-                if (!request.ReturnStepNames.Contains(target, StringComparer.Ordinal))
-                {
-                    ConsoleWorkflowOutput.WriteQuestionLine("請輸入清單中的步驟名稱（區分大小寫）。");
-                }
+                return [choice, reason, ""];
             }
-            while (!request.ReturnStepNames.Contains(target, StringComparer.Ordinal));
+
+            string? target = await ReadReturnStepAsync(names, cancellationToken);
+            if (target is not null)
+            {
+                return [choice, reason, target];
+            }
         }
-        return [choice, reason, target];
+    }
+
+    private static async Task<string?> ReadReturnStepAsync(IReadOnlyList<string> names, CancellationToken cancellationToken)
+    {
+        ConsoleWorkflowOutput.WriteQuestionLine("[0] 返回上一層");
+        for (int i = 0; i < names.Count; i++)
+        {
+            ConsoleWorkflowOutput.WriteQuestionLine($"[{i + 1}] {names[i]}");
+        }
+        while (true)
+        {
+            string input = (await ReadAnswerAsync(false, cancellationToken, prompt: "請輸入編號或步驟名稱：")).Trim();
+            if (input == "0")
+            {
+                return null;
+            }
+            if (int.TryParse(input, out int number) && number > 0 && number <= names.Count)
+            {
+                return names[number - 1];
+            }
+            if (names.Contains(input, StringComparer.Ordinal))
+            {
+                return input;
+            }
+            ConsoleWorkflowOutput.WriteQuestionLine("請輸入清單中的編號或完整名稱（區分大小寫）。");
+        }
     }
 
     /// <summary>
@@ -126,13 +172,14 @@ public sealed class ConsoleWorkflowInputHandler
     /// <summary>
     /// 顯示輸入提示並讀取回答；需求決策確認僅接受 1 或 2，討論可用空白或輸入結束離開。
     /// </summary>
-    private static async Task<string> ReadAnswerAsync(bool decisionConfirmation, CancellationToken cancellationToken, bool allowEmpty = false)
+    private static async Task<string> ReadAnswerAsync(bool decisionConfirmation, CancellationToken cancellationToken, bool allowEmpty = false,
+        string prompt = "請輸入答案：")
     {
         string answer;
         do
         {
             cancellationToken.ThrowIfCancellationRequested();
-            ConsoleWorkflowOutput.WriteAnswerPrompt("請輸入答案：");
+            ConsoleWorkflowOutput.WriteAnswerPrompt(prompt);
             answer = await ReadLineAsync(cancellationToken)
                 ?? (allowEmpty ? "" : throw new OperationCanceledException("使用者輸入已結束。"));
             if (decisionConfirmation)

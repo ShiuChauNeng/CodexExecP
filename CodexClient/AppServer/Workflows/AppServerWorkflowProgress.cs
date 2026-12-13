@@ -69,6 +69,8 @@ public sealed record AppServerWorkflowProgress(
     /// </summary>
     public AppServerWorkflowMessageKind? MessageKind { get; init; }
 
+    internal (int Position, int Count, TimeSpan StartedAt)? StepTiming { get; init; }
+
     /// <summary>
     /// 只有執行中的階段提供定期提醒與同一行刷新，等待回答及結束狀態不包含在內。
     /// </summary>

@@ -11,6 +11,9 @@ internal sealed class WorkflowProgressScope : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly object _sync = new();
     private readonly Task _heartbeat;
+    private string? _stepName;
+    private (int Position, int Count, TimeSpan StartedAt)? _stepTiming;
+    internal TimeSpan Elapsed => _elapsed.Elapsed;
     private AppServerWorkflowProgress? _current;
     internal Exception? ReportingError { get; private set; }
 
@@ -32,6 +35,12 @@ internal sealed class WorkflowProgressScope : IAsyncDisposable
 
 
     // Methods
+    internal void BeginStep(string name, int position, int count)
+    {
+        _stepName = name;
+        _stepTiming = (position, count, _elapsed.Elapsed);
+    }
+
     /// <summary>
     /// 更新目前 Workflow 狀態並立即回報。
     /// </summary>
@@ -47,6 +56,7 @@ internal sealed class WorkflowProgressScope : IAsyncDisposable
         {
             _current = new(DateTimeOffset.Now, status, stepName, threadId, message, _elapsed.Elapsed)
             {
+                StepTiming = stepName == _stepName ? _stepTiming : null,
                 StepDuration = stepDuration,
                 MessageKind = messageKind
             };

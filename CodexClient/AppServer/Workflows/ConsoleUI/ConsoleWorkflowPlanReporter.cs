@@ -24,18 +24,15 @@ public sealed class ConsoleWorkflowPlanReporter
         string indent = new(' ', numberWidth + 2);
         for (int index = 0; index < steps.Count; index++)
         {
-            if (index >= 0)
-            {
-                ConsoleWorkflowOutput.WriteLine("---------------------------------", ConsoleColor.DarkGray);
-            }
+            ConsoleWorkflowOutput.WriteLine("---------------------------------", ConsoleColor.DarkGray);
             var step = steps[index];
             ConsoleWorkflowOutput.Write((index + 1).ToString($"D{numberWidth}") + "  ", ConsoleColor.DarkGray);
-            ConsoleWorkflowOutput.WriteLine($"{step.Name} | Model：{step.Options.Model ?? "沿用 Codex 設定"} | 權限：{step.Options.Sandbox}");
-            ConsoleWorkflowOutput.WriteLine($"{indent}速度：{step.Options.ServiceTier?.ToString() ?? "沿用 thread 設定"}");
-            ConsoleWorkflowOutput.WriteLine($"{indent}推理：{step.Options.ReasoningEffort?.ToString() ?? "沿用 thread 設定"} | 網路：{GetNetworkAccess(step.Options)} | issues：{(step.StopOnIssues ? "停止" : "允許繼續")}");
+            ConsoleWorkflowOutput.WriteLine($"{step.Name} | 模型：{step.Options.Model ?? "沿用 Codex 設定"} | 權限：{(step.Options.Sandbox == CodexSandboxMode.ReadOnly ? "唯讀" : "工作區可寫")}");
+            ConsoleWorkflowOutput.WriteLine($"{indent}速度：{FormatSpeed(step.Options.ServiceTier)}");
+            ConsoleWorkflowOutput.WriteLine($"{indent}推理：{FormatEffort(step.Options.ReasoningEffort)} | 網路：{GetNetworkAccess(step.Options)} | 遇到問題：{(step.StopOnIssues ? "停止" : "允許繼續")}");
             if (step.Thread.Mode != AppServerThreadMode.PerStep)
             {
-                ConsoleWorkflowOutput.WriteLine($"{indent}Thread：{step.Thread.Mode}{(step.Thread.Key is null ? "" : $"（{step.Thread.Key}）")}");
+                ConsoleWorkflowOutput.WriteLine($"{indent}對話：{FormatThread(step.Thread.Mode)}{(step.Thread.Key is null ? "" : $"（{step.Thread.Key}）")}");
             }
             if (step.RecordDecisionsTo is not null || step.ReadDecisionsFrom.Count > 0)
             {
@@ -44,8 +41,8 @@ public sealed class ConsoleWorkflowPlanReporter
             }
             if (step is AppServerAcceptanceStep acceptance)
             {
-                ConsoleWorkflowOutput.WriteLine($"{indent}補查達上限：{acceptance.OnInconclusiveLimit}");
-                ConsoleWorkflowOutput.WriteLine($"{indent}驗收：{acceptance.FailureSeverity} 以上視為失敗 | 失敗上限 {acceptance.MaxFailures} 次 | 額外補查 {acceptance.MaxInconclusiveRetries} 次 | 返回 {acceptance.RetryStep}");
+                ConsoleWorkflowOutput.WriteLine($"{indent}補查達上限：{(acceptance.OnInconclusiveLimit == InconclusiveLimitAction.AskUser ? "詢問使用者" : "停止流程")}");
+                ConsoleWorkflowOutput.WriteLine($"{indent}驗收：{ConsoleTextFormatter.FormatSeverity(acceptance.FailureSeverity)} 以上視為失敗 | 失敗上限 {acceptance.MaxFailures} 次 | 額外補查 {acceptance.MaxInconclusiveRetries} 次 | 返回 {acceptance.RetryStep}");
                 if (acceptance.RequiredCriterionIds.Count > 0)
                 {
                     ConsoleWorkflowOutput.WriteLine($"{indent}必要項目：{string.Join("、", acceptance.RequiredCriterionIds)}");
@@ -53,7 +50,7 @@ public sealed class ConsoleWorkflowPlanReporter
             }
             if (step is AppServerDiscussionStep)
             {
-                ConsoleWorkflowOutput.WriteLine($"{indent}討論：沿用同一 thread 持續追問，直接按 Enter 結束");
+                ConsoleWorkflowOutput.WriteLine($"{indent}討論：沿用同一對話 持續追問，直接按 Enter 結束");
             }
             if (step is not AppServerAcceptanceStep && step.NextStep is not null)
             {
@@ -63,6 +60,32 @@ public sealed class ConsoleWorkflowPlanReporter
         ConsoleWorkflowOutput.WriteLine("=================================", ConsoleColor.DarkGray);
         ConsoleWorkflowOutput.WriteLine("");
     }
+
+    private static string FormatSpeed(CodexServiceTier? tier) => tier switch
+    {
+        CodexServiceTier.Standard => "標準",
+        CodexServiceTier.Fast => "快速",
+        _ => "沿用對話設定"
+    };
+
+    private static string FormatEffort(CodexReasoningEffort? effort) => effort switch
+    {
+        CodexReasoningEffort.Minimal => "最低",
+        CodexReasoningEffort.Low => "低",
+        CodexReasoningEffort.Medium => "中",
+        CodexReasoningEffort.High => "高",
+        CodexReasoningEffort.XHigh => "最高",
+        _ => "沿用對話設定"
+    };
+
+    private static string FormatThread(AppServerThreadMode mode) => mode switch
+    {
+        AppServerThreadMode.New => "新建",
+        AppServerThreadMode.Create => "建立具名對話",
+        AppServerThreadMode.Use => "沿用",
+        AppServerThreadMode.GetOrCreate => "沿用或建立",
+        _ => mode.ToString()
+    };
 
     /// <summary>
     /// 顯示沙箱命令的網路選項；WorkspaceWrite 未設定時實際禁止連網。

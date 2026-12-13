@@ -16,6 +16,7 @@ internal static class WorkflowResultChecks
             .RunAsync();
         Assert(!stopped.Succeeded && stopped.Error is null && stopped.StopReason is not null);
         string output = Render(stopped);
+        Assert(output.Contains("執行結果：執行失敗") && output.Contains("補查 2 次") && output.Contains("總耗時："));
         Assert(output.Contains("停止步驟：Acceptance") && output.Contains($"停止原因：{stopped.StopReason}"));
         Assert(output.Contains("[無法判定]") && output.Contains("累計無法判定 3 次") && output.Contains("已確認需求決策：0 筆"));
         Assert(!output.Contains('\u001b'));
@@ -38,7 +39,7 @@ internal static class WorkflowResultChecks
             Steps = [Step("Implement", "old issue"), Step("Acceptance", "acceptance issue"),
                 Step("Implement", "current issue", "another issue"), Step("implement", "separate step issue")]
         });
-        Assert(output.Contains("執行結果：成功") && output.Contains("未解決問題："));
+        Assert(output.Contains("執行結果：完成但有警告") && output.Contains("未解決問題：") && output.Contains("未解決問題共 4 項"));
         Assert(!output.Contains("old issue") && output.Contains("[Implement] current issue") && output.Contains("[Implement] another issue"));
         Assert(output.Contains("[Acceptance] acceptance issue") && output.Contains("[implement] separate step issue"));
         Assert(output.IndexOf("未解決問題：", StringComparison.Ordinal) < output.IndexOf("已確認需求決策：", StringComparison.Ordinal));
@@ -65,10 +66,10 @@ internal static class WorkflowResultChecks
             .RunAsync();
         output = Render(revision);
         Assert(revision.Succeeded && revision.Steps.Count == 6 && revision.Steps.All(step => !step.HasIssues));
-        Assert(output.Contains("需修正問題：[Error] First revision finding"));
+        Assert(output.Contains("需修正問題：[錯誤] First revision finding"));
         Assert(output.Contains("需修正問題：[SPEC-002] 驗收未通過；Second revision evidence"));
         Assert(!output.Contains("Duplicate check evidence") && !output.Contains("未解決問題："));
-        Assert(output.IndexOf("需修正問題：[Error]", StringComparison.Ordinal) < output.IndexOf("03  Implement", StringComparison.Ordinal));
+        Assert(output.IndexOf("需修正問題：[錯誤]", StringComparison.Ordinal) < output.IndexOf("03  Implement", StringComparison.Ordinal));
         Assert(output.IndexOf("需修正問題：[SPEC-002]", StringComparison.Ordinal) < output.IndexOf("05  Implement", StringComparison.Ordinal));
         Assert(!output.Contains('\u001b'));
         Console.WriteLine("PASS: revision findings and failed checks remain under their original assessment after final acceptance passes");

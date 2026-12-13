@@ -13,6 +13,7 @@ internal sealed class WorkflowRunState(AppServerWorkflowStep[] steps)
         .ToDictionary(pair => pair.Name, pair => pair.index, StringComparer.Ordinal);
     private int _nextIndex;
 
+    internal int StepPosition => _nextIndex + 1;
     internal bool HasNextStep => _nextIndex < steps.Length;
     internal AppServerWorkflowStep CurrentStep => steps[_nextIndex];
     internal IReadOnlyList<AppServerWorkflowStepResult> Results => _results;

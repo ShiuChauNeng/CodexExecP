@@ -23,6 +23,28 @@ internal static class WorkflowRoutingChecks
             var result = await Workflow(client).Add(new("A", "A")).Add(new("B", "B")).RunAsync();
             Assert(result.Succeeded && result.Error is null && result.Steps.Select(s => s.Name).SequenceEqual(["A", "B"]));
         });
+        await Check("progress uses declared positions across jumps and retries", async () =>
+        {
+            var output = Console.Out;
+            using var text = new StringWriter();
+            try
+            {
+                Console.SetOut(text);
+                var reporter = new CodexClient.AppServer.Workflows.ConsoleUI.ConsoleWorkflowProgressReporter { EnableNotifications = false };
+                var result = await new AppServerWorkflow(new ScriptedClient(), workspace, (_, _) => throw new Exception(), reporter)
+                    .Add(new("A", "A") { NextStep = _ => "C" })
+                    .Add(new("B", "B"))
+                    .Add(new("C", "C") { NextStep = context => context.Steps.Count == 2 ? "A" : null }).RunAsync();
+                Assert(result.Succeeded && result.Steps.Count == 4);
+                Assert(text.ToString().Contains("[03/03 C]") && !text.ToString().Contains("[02/03 B]"));
+                Assert(text.ToString().LastIndexOf("[01/03 A]", StringComparison.Ordinal) >
+                    text.ToString().IndexOf("[03/03 C]", StringComparison.Ordinal));
+            }
+            finally
+            {
+                Console.SetOut(output);
+            }
+        });
         await Check("backward routing uses latest results and retains immutable context snapshots", async () =>
         {
             var client = new ScriptedClient { Data = call => new { approved = call >= 4 } };

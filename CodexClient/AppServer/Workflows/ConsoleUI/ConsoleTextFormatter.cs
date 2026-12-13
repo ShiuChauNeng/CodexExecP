@@ -1,3 +1,4 @@
+using CodexClient.Acceptance;
 using System.Globalization;
 using System.Text;
 
@@ -8,6 +9,14 @@ namespace CodexClient.AppServer.Workflows.ConsoleUI;
 /// </summary>
 internal static class ConsoleTextFormatter
 {
+    internal static string FormatSeverity(FindingSeverity severity) => severity switch
+    {
+        FindingSeverity.Error => "錯誤",
+        FindingSeverity.Warning => "警告",
+        FindingSeverity.Info => "資訊",
+        _ => severity.ToString()
+    };
+
     /// <summary>
     /// 以總分鐘與剩餘秒數顯示耗時，超過一小時仍持續累計分鐘。
     /// </summary>

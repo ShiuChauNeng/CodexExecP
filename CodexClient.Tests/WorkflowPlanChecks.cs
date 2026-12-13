@@ -41,17 +41,17 @@ internal static class WorkflowPlanChecks
             });
         output = Render(workflow);
         Assert(snapshot.Count == 0 && workflow.Steps.Count == 3);
-        Assert(output.Contains("01  Spec | Model：沿用 Codex 設定 | 權限：ReadOnly"));
-        Assert(output.Contains("02  Implement | Model：test-model | 權限：WorkspaceWrite"));
-        Assert(output.Contains("推理：High | 網路：允許 | issues：停止"));
-        Assert(output.Contains("速度：Fast") && output.Contains("速度：沿用 thread 設定"));
-        Assert(output.Contains("推理：沿用 thread 設定") && output.Contains("網路：禁止（預設）"));
+        Assert(output.Contains("01  Spec | 模型：沿用 Codex 設定 | 權限：唯讀"));
+        Assert(output.Contains("02  Implement | 模型：test-model | 權限：工作區可寫"));
+        Assert(output.Contains("推理：高 | 網路：允許 | 遇到問題：停止"));
+        Assert(output.Contains("速度：快速") && output.Contains("速度：沿用對話設定"));
+        Assert(output.Contains("推理：沿用對話設定") && output.Contains("網路：禁止（預設）"));
         Assert(output.Contains("決策：記錄至 FeatureA | 讀取 FeatureA、FeatureB"));
-        Assert(output.Contains("Thread：GetOrCreate（shared）") && output.Contains("Thread：Use（shared）"));
+        Assert(output.Contains("對話：沿用或建立（shared）") && output.Contains("對話：沿用（shared）"));
         Assert(output.Contains("分流：執行後動態決定") && !output.Contains('\u001b'));
         Console.WriteLine("PASS: plan shows settings and dynamic routing without invoking callbacks or mutating snapshots");
 
-        Assert(output.Contains("驗收：Warning 以上視為失敗 | 失敗上限 4 次 | 額外補查 1 次 | 返回 Implement"));
+        Assert(output.Contains("驗收：警告 以上視為失敗 | 失敗上限 4 次 | 額外補查 1 次 | 返回 Implement"));
         Assert(output.Contains("必要項目：SPEC-001、SPEC-002"));
         workflow.Add(new AppServerWorkflowStep("CodingStyle", "style")
         {
@@ -59,8 +59,8 @@ internal static class WorkflowPlanChecks
             Thread = AppServerThread.New
         });
         output = Render(workflow);
-        Assert(output.Contains("04  CodingStyle") && output.Contains("網路：禁止 | issues：允許繼續"));
-        Assert(output.Contains("Thread：New"));
+        Assert(output.Contains("04  CodingStyle") && output.Contains("網路：禁止 | 遇到問題：允許繼續"));
+        Assert(output.Contains("對話：新建"));
         Console.WriteLine("PASS: plan retains per-acceptance limits and distinguishes explicit network denial");
         return 3;
     }
