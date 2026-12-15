@@ -55,4 +55,9 @@ public static class CodexModels
     /// 模型 ID：gpt-6.2-astra。
     /// </summary>
     public const string Gpt62Astra = "gpt-6.2-astra";
+
+    /// <summary>
+    /// 模型 ID：gpt-6.3-astra。
+    /// </summary>
+    public const string Gpt63Astra = "gpt-6.3-astra";
 }
