@@ -45,6 +45,11 @@ public sealed class CodexAppServerClient : IAsyncDisposable, IAppServerClient
     /// </summary>
     public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
+    /// <summary>
+    /// OpenAI API Key。留空時沿用 Codex 既有的登入方式。
+    /// </summary>
+    public string? ApiKey { get; init; }
+
     internal TimeSpan? MissingIdTimeout { get; init; }
 
 
@@ -81,7 +86,8 @@ public sealed class CodexAppServerClient : IAsyncDisposable, IAppServerClient
         try
         {
             _logger.LogInformation("Codex App Server starting. ApplicationName: {ApplicationName}", applicationName);
-            await _connection.StartAsync(cancellationToken);
+            string? apiKey = ApiKey?.Trim();
+            await _connection.StartAsync(cancellationToken, useApiKey: !string.IsNullOrEmpty(apiKey));
             _logger.LogInformation("Codex App Server initializing");
             await _connection.SendRequestAsync("initialize",
                 new
@@ -96,6 +102,20 @@ public sealed class CodexAppServerClient : IAsyncDisposable, IAppServerClient
                 cancellationToken);
 
             await _connection.SendNotificationAsync("initialized", cancellationToken);
+            if (!string.IsNullOrEmpty(apiKey))
+            {
+                try
+                {
+                    await _connection.SendRequestAsync("account/login/start",
+                        new { type = "apiKey", apiKey }, cancellationToken);
+                }
+                catch (InvalidOperationException)
+                {
+                    // 避免伺服器回傳的錯誤內容將金鑰帶入紀錄。
+                    throw new InvalidOperationException("Codex API Key 登入失敗，請檢查金鑰與帳戶設定。");
+                }
+            }
+
             _initialized = true;
             _logger.LogInformation("Codex App Server started");
         }

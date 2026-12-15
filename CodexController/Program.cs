@@ -17,6 +17,7 @@ try
 
     var runner = new ConsoleWorkflowRunner("CodexController", workspaceRoot)
     {
+        ApiKey = "", // 留空沿用 Codex 登入。填入金鑰時請勿提交至 Git。
         DiscussionModel = writeOptions.Model
     };
 

@@ -73,8 +73,9 @@ internal sealed class AppServerConnection : IAsyncDisposable
     /// 啟動 App Server 程序與讀取迴圈。
     /// </summary>
     /// <param name="cancellationToken">用於取消啟動作業的權杖。</param>
+    /// <param name="useApiKey">使用 API Key 時，僅在本次程序保留登入資料。</param>
     /// <returns>表示啟動作業的非同步工作。</returns>
-    public Task StartAsync(CancellationToken cancellationToken = default)
+    public Task StartAsync(CancellationToken cancellationToken = default, bool useApiKey = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
@@ -82,6 +83,12 @@ internal sealed class AppServerConnection : IAsyncDisposable
         if (_started)
         {
             throw new InvalidOperationException("Connection has already started.");
+        }
+
+        if (useApiKey)
+        {
+            _process.StartInfo.ArgumentList.Add("-c");
+            _process.StartInfo.ArgumentList.Add("cli_auth_credentials_store=ephemeral");
         }
 
         if (!_process.Start())

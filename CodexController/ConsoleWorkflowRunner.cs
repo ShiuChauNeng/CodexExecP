@@ -42,6 +42,12 @@ public sealed class ConsoleWorkflowRunner
     /// 是否將包含提示文字的完整請求輸出至主控台。預設關閉，啟用時請留意敏感資訊。
     /// </summary>
     public bool LogRequests { get; init; }
+
+    /// <summary>
+    /// OpenAI API Key。留空時沿用 Codex 既有的登入方式。
+    /// </summary>
+    public string? ApiKey { get; init; }
+
     /// <summary>
     /// 討論步驟使用的模型。預設為 <see langword="null"/>，由 Codex 決定模型。
     /// </summary>
@@ -124,7 +130,10 @@ public sealed class ConsoleWorkflowRunner
             using var loggerFactory = CreateLoggerFactory();
             await using var client = new CodexAppServerClient(_executablePath,
                 loggerFactory.CreateLogger<CodexAppServerClient>(),
-                loggerFactory.CreateLogger(CodexAppServerClient.RequestLogCategory));
+                loggerFactory.CreateLogger(CodexAppServerClient.RequestLogCategory))
+            {
+                ApiKey = ApiKey
+            };
             var reporter = CreateReporter();
             var workflow = CreateWorkflow(client, reporter);
             lock (_steps)

@@ -27,7 +27,7 @@ if (args.FirstOrDefault() == "exec")
 
 if (args.Contains("app-server"))
 {
-    await ServeAsync();
+    await ServeAsync(args.Contains("cli_auth_credentials_store=ephemeral"));
     return;
 }
 
@@ -63,6 +63,28 @@ if (args.Contains("--acceptance-only"))
 
 string workspace = Directory.GetCurrentDirectory();
 int passed = 0;
+await CheckAsync("API key is opt-in, process scoped and excluded from login errors", async () =>
+{
+    await using var client = new CodexAppServerClient(Environment.ProcessPath) { ApiKey = "test-only-key" };
+    await client.StartAsync("test");
+    Assert(await client.StartThreadAsync(workspace) == "thread");
+
+    await using var fallback = new CodexAppServerClient(Environment.ProcessPath) { ApiKey = "" };
+    await fallback.StartAsync("test");
+    Assert(await fallback.StartThreadAsync(workspace) == "thread");
+
+    await using var invalid = new CodexAppServerClient(Environment.ProcessPath) { ApiKey = "rejected-test-key" };
+    try
+    {
+        await invalid.StartAsync("test");
+        throw new Exception("API key mode unexpectedly succeeded");
+    }
+    catch (InvalidOperationException ex)
+    {
+        Assert(ex.Message.Contains("登入失敗"));
+        Assert(!ex.ToString().Contains("rejected-test-key"));
+    }
+});
 await CheckAsync("issues can be accepted without claiming issue-free success", async () =>
 {
     var result = await Workflow(new FakeClient((_, _) => Task.FromResult(Reply(issues: ["known issue"]))))
@@ -386,8 +408,9 @@ static AppServerTurnDiagnostics Diagnostic(string turnId) => new("thread", turnI
 /// <summary>
 /// 透過標準輸入與輸出模擬 App Server 請求、通知及異常情境。
 /// </summary>
-static async Task ServeAsync()
+static async Task ServeAsync(bool requiresLogin)
 {
+    bool loggedIn = false;
     Console.InputEncoding = System.Text.Encoding.UTF8;
     Console.OutputEncoding = new System.Text.UTF8Encoding(false);
     /// <summary>
@@ -412,6 +435,18 @@ static async Task ServeAsync()
                 Console.Error.Write(new string('x', 20000) + "stderr-tail");
                 Console.Error.Flush();
                 Send(new { id, result = new { } });
+                break;
+            case "account/login/start":
+                var login = root.GetProperty("params");
+                loggedIn = requiresLogin && login.GetProperty("type").GetString() == "apiKey" &&
+                    login.GetProperty("apiKey").GetString() == "test-only-key";
+                if (loggedIn)
+                    Send(new { id, result = new { type = "apiKey" } });
+                else
+                    Send(new { id, error = new { message = line } });
+                break;
+            case "thread/start" when requiresLogin && !loggedIn:
+                Send(new { id, error = new { message = "Missing API login" } });
                 break;
             case "thread/start":
                 Send(new { id, result = new { thread = new { id = "thread" } } });
