@@ -111,6 +111,13 @@ internal static class WindowsConsoleResizeChecks
             ConsoleWorkflowOutput.WriteProgressLine(key, Message(++seconds), null);
             CheckFrame(seconds);
 
+            stage = "shorter timer update";
+            key = Reset();
+            ConsoleWorkflowOutput.WriteProgressLine(key, "elapsed 59 seconds", null);
+            ConsoleWorkflowOutput.WriteProgressLine(key, "elapsed 0", null);
+            Assert(Console.CursorLeft == 9 && ReadScreen(2).EndsWith("elapsed 0", StringComparison.Ordinal),
+                "Shorter progress left stale text or moved the cursor.");
+
             stage = "exact-width wrapping";
             key = Reset();
             ConsoleWorkflowOutput.WriteProgressLine(key, "BOUNDARY" + new string('x', 32), null);

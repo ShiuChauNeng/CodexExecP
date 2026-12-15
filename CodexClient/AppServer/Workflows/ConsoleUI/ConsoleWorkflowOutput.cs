@@ -108,22 +108,10 @@ internal static class ConsoleWorkflowOutput
                 return;
             }
             using var viewport = sameProgress ? WindowsConsoleProgress.PreserveViewport() : null;
-            bool redrawing = false;
-            if (sameProgress)
-            {
-                if (_progressIsSingleRow && cursor == _progressEnd)
-                {
-                    Console.Write('\r');
-                    Console.Write(new string(' ', cursor.Left));
-                    Console.Write('\r');
-                    redrawing = true;
-                }
-                else
-                {
-                    // 縮放或游標變動後，以實際畫面內容確認所有權，不推算舊文字占了幾行。
-                    redrawing = WindowsConsoleProgress.TryClear(_progressText, cursor.Left, cursor.Top, cursor.BufferWidth);
-                }
-            }
+            bool singleLine = text.IndexOfAny(['\r', '\n', '\t']) < 0;
+            bool overwrite = sameProgress && _progressIsSingleRow && cursor == _progressEnd && singleLine;
+            bool redrawing = overwrite || (sameProgress &&
+                WindowsConsoleProgress.TryClear(_progressText, cursor.Left, cursor.Top, cursor.BufferWidth));
             if (!redrawing)
             {
                 FinishProgressLine();
@@ -133,17 +121,26 @@ internal static class ConsoleWorkflowOutput
                 }
             }
             _progressKey = null;
-            if (!TryGetCursor(out var start))
+            var start = cursor;
+            if (!overwrite && !TryGetCursor(out start))
             {
                 WriteColored(() => Console.WriteLine(text), color, ansiColor);
                 return;
             }
-            string displayedText = text.IndexOfAny(['\r', '\n', '\t']) < 0
+            string displayedText = singleLine
                 ? ConsoleTextFormatter.FitProgressLine(text, Math.Max(0, start.Width - 1))
                 : text;
             int displayedWidth = ConsoleTextFormatter.GetDisplayWidth(displayedText);
-            WriteColored(() => Console.Write(displayedText), color, ansiColor);
-            if (text.IndexOfAny(['\r', '\n', '\t']) < 0 && TryGetCursor(out var end))
+            string output = displayedText;
+            if (overwrite)
+            {
+                // 一次覆寫進度列，只清除縮短後的尾端，避免先清空整行造成閃爍。
+                start.Left = 0;
+                int extra = Math.Max(0, cursor.Left - displayedWidth);
+                output = "\r" + displayedText + new string(' ', extra) + new string('\b', extra);
+            }
+            WriteColored(() => Console.Write(output), color, ansiColor);
+            if (singleLine && TryGetCursor(out var end))
             {
                 _progressKey = key;
                 _progressEnd = end;

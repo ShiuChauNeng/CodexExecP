@@ -74,8 +74,8 @@ internal sealed class ConsoleActivityHistory
         int end = Math.Clamp(_pageEnd ?? total, Math.Min(total, oldest + size), total);
         int start = Math.Max(oldest, end - size);
         int width = Math.Max(0, Console.WindowWidth - 1);
-        var frame = new StringBuilder("\x1b[H\x1b[2J");
-        void Row(string text) => frame.Append(ConsoleTextFormatter.FitProgressLine(text, width)).Append("\r\n");
+        var frame = new StringBuilder("\x1b[H");
+        void Row(string text) => frame.Append(ConsoleTextFormatter.FitProgressLine(text, width)).Append("\x1b[K\r\n");
 
         bool live = liveTiming is not null && _selected == Count - 1;
         string range = total == 0 ? "0/0" : $"{start + 1}-{end}/{total}";
@@ -89,6 +89,6 @@ internal sealed class ConsoleActivityHistory
         Row("[F2] 收合  ← → 步驟  PgUp/PgDn 翻頁  Home 最早  End 最新");
         if (total == 0) Row(live ? "等待工具動作…" : "此步驟沒有工具動作紀錄。");
         for (int i = start; i < end; i++) Row(lines[i - oldest]);
-        Console.Write(frame.ToString());
+        Console.Write(frame.Append("\x1b[J").ToString());
     }
 }
