@@ -87,6 +87,35 @@ internal static class WindowsConsoleProgress
     }
 
     /// <summary>
+    /// 秒數位數不變時直接改寫數字，保留原有色彩與游標位置。
+    /// </summary>
+    internal static bool TryUpdateDigits(string previous, string current, int row)
+    {
+        if (!OperatingSystem.IsWindows() || row is < 0 or > short.MaxValue || previous.Length != current.Length)
+            return false;
+
+        for (int i = 0; i < current.Length; i++)
+        {
+            if (previous[i] != current[i] && (!char.IsAsciiDigit(previous[i]) || !char.IsAsciiDigit(current[i])))
+                return false;
+        }
+
+        IntPtr output = GetStdHandle(-11);
+        for (int i = 0; i < current.Length; i++)
+        {
+            if (previous[i] == current[i]) continue;
+            int start = i;
+            while (i + 1 < current.Length && previous[i + 1] != current[i + 1]) i++;
+            int column = ConsoleTextFormatter.GetDisplayWidth(current[..start]);
+            string digits = current[start..(i + 1)];
+            if (column > short.MaxValue || !WriteConsoleOutputCharacter(output, digits, (uint)digits.Length,
+                new Coordinate((short)column, (short)row), out uint written) || written != digits.Length)
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
     /// 只有從游標尾端回讀的文字與上次輸出一致時才清除；不支援或內容已變更時交還一般輸出。
     /// </summary>
     internal static bool TryClear(string previousText, int cursorLeft, int cursorTop, int bufferWidth)
@@ -162,6 +191,10 @@ internal static class WindowsConsoleProgress
     /// </summary>
     private static string Normalize(string text)
         => string.Concat(text.Where(character => !char.IsWhiteSpace(character) && character != '\0'));
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "WriteConsoleOutputCharacterW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WriteConsoleOutputCharacter(IntPtr output, string text, uint length, Coordinate position, out uint written);
 
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct Coordinate(short X, short Y);

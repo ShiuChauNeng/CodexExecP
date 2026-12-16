@@ -10,6 +10,7 @@ internal static class ConsoleWorkflowOutput
     private static (int Left, int Top, int Width, int Height, int BufferWidth) _progressEnd;
     private static string _progressText = string.Empty;
     private static bool _progressIsSingleRow;
+    private static (ConsoleColor? Color, string? AnsiColor) _progressStyle;
 
     /// <summary>
     /// 以問題提示色輸出文字並換行。
@@ -120,16 +121,24 @@ internal static class ConsoleWorkflowOutput
                     Console.WriteLine();
                 }
             }
-            _progressKey = null;
             var start = cursor;
             if (!overwrite && !TryGetCursor(out start))
             {
+                _progressKey = null;
                 WriteColored(() => Console.WriteLine(text), color, ansiColor);
                 return;
             }
             string displayedText = singleLine
                 ? ConsoleTextFormatter.FitProgressLine(text, Math.Max(0, start.Width - 1))
                 : text;
+            if (overwrite && _progressStyle == (color, ansiColor) &&
+                WindowsConsoleProgress.TryUpdateDigits(_progressText, displayedText, cursor.Top))
+            {
+                _progressText = displayedText;
+                return;
+            }
+
+            _progressKey = null;
             int displayedWidth = ConsoleTextFormatter.GetDisplayWidth(displayedText);
             string output = displayedText;
             if (overwrite)
@@ -143,6 +152,7 @@ internal static class ConsoleWorkflowOutput
             if (singleLine && TryGetCursor(out var end))
             {
                 _progressKey = key;
+                _progressStyle = (color, ansiColor);
                 _progressEnd = end;
                 _progressText = displayedText;
                 _progressIsSingleRow = start.Left == 0 && end.Top == start.Top && end.Left == displayedWidth &&

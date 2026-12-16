@@ -11,6 +11,8 @@ internal sealed class ConsoleActivityHistory
     private readonly Dictionary<string, int> _attempts = new(StringComparer.Ordinal);
     private int _selected;
     private int? _pageEnd;
+    private (StepActivityLog Log, int Total, int End, int Width, int Size)? _lastPage;
+    private string? _lastTitle;
 
     internal int Count => _steps.Count;
     internal StepActivityLog Current => _steps[^1].Log;
@@ -34,6 +36,7 @@ internal sealed class ConsoleActivityHistory
 
     internal void FollowLatest()
     {
+        _lastPage = null;
         _selected = Count - 1;
         _pageEnd = null;
     }
@@ -85,10 +88,23 @@ internal sealed class ConsoleActivityHistory
         {
             title += $" | {liveTiming}";
         }
+        // 計時更新時保留原有紀錄，切換頁面或調整視窗才重新輸出。
+        var page = (log, total, end, width, size);
+        if (liveTiming is not null && _lastPage == page)
+        {
+            if (_lastTitle != title)
+            {
+                Console.Write($"\x1b[H{ConsoleTextFormatter.FitProgressLine(title, width)}\x1b[K");
+                _lastTitle = title;
+            }
+            return;
+        }
         Row(title);
         Row("[F2] 收合  ← → 步驟  PgUp/PgDn 翻頁  Home 最早  End 最新");
         if (total == 0) Row(live ? "等待工具動作…" : "此步驟沒有工具動作紀錄。");
         for (int i = start; i < end; i++) Row(lines[i - oldest]);
         Console.Write(frame.Append("\x1b[J").ToString());
+        _lastPage = liveTiming is null ? null : page;
+        _lastTitle = title;
     }
 }

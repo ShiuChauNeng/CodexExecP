@@ -111,6 +111,14 @@ internal static class WindowsConsoleResizeChecks
             ConsoleWorkflowOutput.WriteProgressLine(key, Message(++seconds), null);
             CheckFrame(seconds);
 
+            stage = "in-place timer digits";
+            key = Reset();
+            ConsoleWorkflowOutput.WriteProgressLine(key, "等待 1分19秒，累計 2分29秒", ConsoleColor.DarkGray);
+            var timerEnd = Console.GetCursorPosition();
+            ConsoleWorkflowOutput.WriteProgressLine(key, "等待 1分20秒，累計 2分30秒", ConsoleColor.DarkGray);
+            Assert(Console.GetCursorPosition() == timerEnd && ReadScreen().Contains("等待 1分20秒，累計 2分30秒"),
+                "Updating timer digits moved the cursor or left incorrect text.");
+
             stage = "shorter timer update";
             key = Reset();
             ConsoleWorkflowOutput.WriteProgressLine(key, "elapsed 59 seconds", null);
@@ -232,6 +240,9 @@ internal static class WindowsConsoleResizeChecks
             Press(ConsoleKey.F2, "PgUp");
             Assert(!ReadScreen().Contains("HISTORY SENTINEL"), "Expected alternate buffer.");
             Assert(ReadScreen(12).Contains("Item15.cs"), "Missing latest item in expanded view.");
+            reporter.Report(waiting with { IsHeartbeat = true, Elapsed = TimeSpan.FromSeconds(8) });
+            Assert(ReadScreen(12).Contains("8秒") && ReadScreen(12).Contains("Item15.cs"),
+                "Expanded timer failed to update or erased the activity log.");
             Press(ConsoleKey.PageUp, "Item01.cs");
             Press(ConsoleKey.PageDown, "Item15.cs");
             Press(ConsoleKey.PageUp, "Item01.cs");
