@@ -2,7 +2,9 @@ using CodexClient.Acceptance;
 using CodexClient.AppServer;
 using CodexClient.AppServer.Workflows;
 using CodexClient.Models;
+using CodexClient.Security;
 using CodexController;
+using Microsoft.Extensions.Logging;
 
 try
 {
@@ -87,6 +89,54 @@ try
         });
 
     await runner.RunAsync();
+
+
+    // Deep Scan 測試：使用 Codex Security CLI，測試人工處理選單。
+    //var runner = new CodexSecurityRunner(logger);
+
+    // DryRun
+    //var runner = new CodexSecurityRunner(logger);
+
+    //var result = await runner.DryRunAsync(
+    //    workspaceRoot: @"D:\Projects\MyApi",
+    //    outputDirectory: @"D:\SecurityReports\MyApi");
+
+    //Console.WriteLine($"Success: {result.IsSuccess}");
+    //Console.WriteLine($"Duration: {result.Duration}");
+    //Console.WriteLine($"Peak Memory: {result.PeakMemoryMB:F2} MB");
+    //Console.WriteLine($"Output: {result.StandardOutputPath}");
+    //Console.WriteLine($"Error: {result.StandardErrorPath}");
+
+
+    // Deep Scan
+    //try
+    //{
+    //    var result = await runner.ExecuteAsync(
+    //        workspaceRoot: @"D:\Projects\MyApi",
+    //        outputDirectory: @"D:\SecurityReports\MyApi",
+    //        maxMemoryBytes: 4L * 1024 * 1024 * 1024,
+    //        cancellationToken: cancellationToken);
+
+    //    Console.WriteLine($"ExitCode: {result.ExitCode}");
+    //    Console.WriteLine($"Peak Memory: {result.PeakMemoryGB:F2} GB");
+    //}
+    //catch (SecurityMemoryLimitExceededException exception)
+    //{
+    //    Console.WriteLine($"記憶體超過限制：{exception.Message}");
+    //}
+    //catch (OperationCanceledException)
+    //{
+    //    Console.WriteLine("使用者取消掃描。");
+    //}
+    //catch (TimeoutException exception)
+    //{
+    //    Console.WriteLine($"掃描逾時：{exception.Message}");
+    //}
+    //catch (Exception exception)
+    //{
+    //    Console.WriteLine($"執行失敗：{exception.Message}");
+    //}
+
 }
 catch (Exception ex)
 {
