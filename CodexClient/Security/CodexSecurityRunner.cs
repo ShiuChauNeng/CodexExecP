@@ -1,3 +1,4 @@
+using CodexClient.Models;
 using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 
@@ -19,6 +20,12 @@ public sealed class CodexSecurityRunner
     private readonly string? _executablePath;
     private readonly string _apiKey;
 
+
+    /// <summary>模型 ID，可使用 <see cref="CodexModels"/> 的常數。</summary>
+    public string? Model { get; init; }
+
+    /// <summary>推理強度，未指定時使用 CLI 預設值。</summary>
+    public CodexReasoningEffort? ReasoningEffort { get; init; }
 
     // Constructors
     public CodexSecurityRunner(
@@ -581,6 +588,18 @@ public sealed class CodexSecurityRunner
         {
             startInfo.ArgumentList.Add("--path");
             startInfo.ArgumentList.Add(relativeScanPath.Replace('\\', '/'));
+        }
+
+        if (Model is not null)
+        {
+            startInfo.ArgumentList.Add("--model");
+            startInfo.ArgumentList.Add(Model);
+        }
+
+        if (ReasoningEffort is { } effort)
+        {
+            startInfo.ArgumentList.Add("--effort");
+            startInfo.ArgumentList.Add(CodexOptionMapper.ToValue(effort));
         }
 
         startInfo.ArgumentList.Add("--mode");
