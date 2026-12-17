@@ -1,6 +1,8 @@
+using CodexClient.AppServer.Workflows.ConsoleUI;
 using CodexClient.Models;
 using Microsoft.Extensions.Logging;
 using System.Diagnostics;
+using System.Text;
 
 namespace CodexClient.Security;
 
@@ -257,7 +259,8 @@ public sealed class CodexSecurityRunner
             errorTask = WriteStreamToFileAsync(
                 process.StandardError.BaseStream,
                 standardErrorPath,
-                executionToken);
+                executionToken,
+                stopwatch);
 
             exitTask = process.WaitForExitAsync(executionToken);
 
@@ -415,7 +418,8 @@ public sealed class CodexSecurityRunner
     private static async Task WriteStreamToFileAsync(
         Stream source,
         string filePath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Stopwatch? elapsed = null)
     {
         await using var destination = new FileStream(
             filePath,
@@ -425,12 +429,93 @@ public sealed class CodexSecurityRunner
             bufferSize: StreamBufferSize,
             useAsync: true);
 
-        await source.CopyToAsync(
-            destination,
-            StreamBufferSize,
-            cancellationToken);
+        if (elapsed is null)
+            await source.CopyToAsync(destination, StreamBufferSize, cancellationToken);
+        else
+            await ShowProgressAsync(source, destination, elapsed, cancellationToken);
 
         await destination.FlushAsync(cancellationToken);
+    }
+
+    private static async Task ShowProgressAsync(
+        Stream source,
+        Stream destination,
+        Stopwatch elapsed,
+        CancellationToken cancellationToken)
+    {
+        var key = new object();
+        var stepStart = TimeSpan.Zero;
+        var buffer = new byte[StreamBufferSize];
+        var decoder = Encoding.UTF8.GetDecoder();
+        var chars = new char[Encoding.UTF8.GetMaxCharCount(buffer.Length)];
+        var line = new StringBuilder();
+
+        void ShowMessage()
+        {
+            var message = line.ToString();
+            line.Clear();
+            if (string.IsNullOrWhiteSpace(message))
+                return;
+
+            ConsoleWorkflowOutput.WriteLine(message);
+            stepStart = elapsed.Elapsed;
+        }
+
+        void ShowWaiting()
+        {
+            var total = elapsed.Elapsed;
+            var step = ConsoleTextFormatter.FormatDuration(total - stepStart);
+            ConsoleWorkflowOutput.WriteProgressLine(key,
+                $"等待回應中（本步驟{step}，累計{ConsoleTextFormatter.FormatDuration(total)}）",
+                ConsoleColor.DarkGray);
+        }
+
+        // 重新導向時無法覆寫同一行，降低等待提示的輸出頻率。
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Console.IsOutputRedirected ? 60 : 1));
+        var tick = timer.WaitForNextTickAsync(cancellationToken).AsTask();
+        try
+        {
+            ShowWaiting();
+            while (true)
+            {
+                var read = source.ReadAsync(buffer, cancellationToken).AsTask();
+                while (await Task.WhenAny(read, tick) == tick)
+                {
+                    await tick;
+                    ShowWaiting();
+                    tick = timer.WaitForNextTickAsync(cancellationToken).AsTask();
+                }
+
+                // 原樣保存 stderr，只在顯示時解碼，避免截斷跨區塊的中文字。
+                int count = await read;
+                if (count > 0)
+                    await destination.WriteAsync(buffer.AsMemory(0, count), cancellationToken);
+
+                int length = decoder.GetChars(buffer, 0, count, chars, 0, flush: count == 0);
+                for (int i = 0; i < length; i++)
+                {
+                    if (chars[i] is '\r' or '\n')
+                    {
+                        ShowMessage();
+                        continue;
+                    }
+
+                    line.Append(chars[i]);
+                    if (line.Length >= StreamBufferSize && !char.IsHighSurrogate(chars[i]))
+                        ShowMessage();
+                }
+
+                if (count == 0)
+                {
+                    ShowMessage();
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            ConsoleWorkflowOutput.Write(string.Empty);
+        }
     }
 
     /// <summary>

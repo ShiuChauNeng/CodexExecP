@@ -91,11 +91,14 @@ try
     await runner.RunAsync();
 
 
-    // Deep Scan 測試：使用 Codex Security CLI，測試人工處理選單。
-    //var runner = new CodexSecurityRunner(logger);
-
     // DryRun
-    //var runner = new CodexSecurityRunner(logger);
+    //var loggerFactory = LoggerFactory.Create(builder =>
+    //  {
+    //      builder.SetMinimumLevel(LogLevel.Error);
+    //      builder.AddSimpleConsole(options => options.IncludeScopes = true);
+    //  });
+
+    //var runner = new CodexSecurityRunner(loggerFactory.CreateLogger<Program>(), "");
 
     //var result = await runner.DryRunAsync(
     //    workspaceRoot: @"D:\Projects\MyApi",
@@ -111,11 +114,11 @@ try
     // Deep Scan
     //try
     //{
-    //    var result = await runner.ExecuteAsync(
+    //    var result = await runner2.ExecuteAsync(
     //        workspaceRoot: @"D:\Projects\MyApi",
     //        outputDirectory: @"D:\SecurityReports\MyApi",
-    //        maxMemoryBytes: 4L * 1024 * 1024 * 1024,
-    //        cancellationToken: cancellationToken);
+    //        maxMemoryBytes: 4L * 1024 * 1024 * 1024
+    //       );
 
     //    Console.WriteLine($"ExitCode: {result.ExitCode}");
     //    Console.WriteLine($"Peak Memory: {result.PeakMemoryGB:F2} GB");
