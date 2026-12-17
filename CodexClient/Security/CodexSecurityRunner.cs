@@ -1,4 +1,3 @@
-
 using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 
@@ -9,33 +8,34 @@ namespace CodexClient.Security;
 /// </summary>
 public sealed class CodexSecurityRunner
 {
-    private static readonly TimeSpan DefaultDryRunTimeout =
-        TimeSpan.FromMinutes(2);
-
-    private static readonly TimeSpan DefaultDeepScanTimeout =
-        TimeSpan.FromHours(4);
-
-    private static readonly TimeSpan CleanupTimeout =
-        TimeSpan.FromSeconds(5);
-
-    private static readonly TimeSpan MemoryMonitorInterval =
-        TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan DefaultDryRunTimeout = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan DefaultDeepScanTimeout = TimeSpan.FromHours(96);
+    private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MemoryMonitorInterval = TimeSpan.FromSeconds(2);
 
     private const int StreamBufferSize = 8192;
 
     private readonly ILogger _logger;
     private readonly string? _executablePath;
+    private readonly string _apiKey;
 
+
+    // Constructors
     public CodexSecurityRunner(
         ILogger logger,
+        string apiKey,
         string? executablePath = null)
     {
         ArgumentNullException.ThrowIfNull(logger);
+        ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
 
         _logger = logger;
+        _apiKey = apiKey;
         _executablePath = executablePath;
     }
 
+
+    // Methods
     /// <summary>
     /// 執行 Deep Scan，可限制掃描範圍、執行時間及記憶體使用量。
     /// </summary>
@@ -549,18 +549,13 @@ public sealed class CodexSecurityRunner
             CreateNoWindow = true
         };
 
+        startInfo.Environment["OPENAI_API_KEY"] = _apiKey;
         if (!string.IsNullOrWhiteSpace(_executablePath))
         {
             startInfo.FileName = Path.GetFullPath(_executablePath);
-
             var extension = Path.GetExtension(startInfo.FileName);
-
-            if (extension.Equals(
-                    ".cmd",
-                    StringComparison.OrdinalIgnoreCase) ||
-                extension.Equals(
-                    ".bat",
-                    StringComparison.OrdinalIgnoreCase))
+            if (extension.Equals(".cmd", StringComparison.OrdinalIgnoreCase) ||
+                extension.Equals(".bat", StringComparison.OrdinalIgnoreCase))
             {
                 throw new ArgumentException(
                     "Executable path must point to a native executable.");
@@ -568,9 +563,7 @@ public sealed class CodexSecurityRunner
         }
         else
         {
-            startInfo.FileName = Path.Combine(
-                Environment.SystemDirectory,
-                "cmd.exe");
+            startInfo.FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe");
 
             startInfo.ArgumentList.Add("/d");
             startInfo.ArgumentList.Add("/c");
@@ -581,12 +574,13 @@ public sealed class CodexSecurityRunner
 
         startInfo.ArgumentList.Add("scan");
         startInfo.ArgumentList.Add(".");
+        startInfo.ArgumentList.Add("--auth");
+        startInfo.ArgumentList.Add("api-key");
 
         if (relativeScanPath is not null)
         {
             startInfo.ArgumentList.Add("--path");
-            startInfo.ArgumentList.Add(
-                relativeScanPath.Replace('\\', '/'));
+            startInfo.ArgumentList.Add(relativeScanPath.Replace('\\', '/'));
         }
 
         startInfo.ArgumentList.Add("--mode");
