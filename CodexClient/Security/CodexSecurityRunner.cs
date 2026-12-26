@@ -1,5 +1,4 @@
 using CodexClient.AppServer.Workflows.ConsoleUI;
-using CodexClient.Models;
 using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 using System.Text;
@@ -21,13 +20,6 @@ public sealed class CodexSecurityRunner
     private readonly ILogger _logger;
     private readonly string? _executablePath;
     private readonly string _apiKey;
-
-
-    /// <summary>模型 ID，可使用 <see cref="CodexModels"/> 的常數。</summary>
-    public string? Model { get; init; }
-
-    /// <summary>推理強度，未指定時使用 CLI 預設值。</summary>
-    public CodexReasoningEffort? ReasoningEffort { get; init; }
 
     // Constructors
     public CodexSecurityRunner(
@@ -666,8 +658,8 @@ public sealed class CodexSecurityRunner
 
         startInfo.ArgumentList.Add("scan");
         startInfo.ArgumentList.Add(".");
-        startInfo.ArgumentList.Add("--auth");
-        startInfo.ArgumentList.Add("api-key");
+        startInfo.ArgumentList.Add("--config");
+        startInfo.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Security", "deep.yaml"));
 
         if (relativeScanPath is not null)
         {
@@ -675,20 +667,6 @@ public sealed class CodexSecurityRunner
             startInfo.ArgumentList.Add(relativeScanPath.Replace('\\', '/'));
         }
 
-        if (Model is not null)
-        {
-            startInfo.ArgumentList.Add("--model");
-            startInfo.ArgumentList.Add(Model);
-        }
-
-        if (ReasoningEffort is { } effort)
-        {
-            startInfo.ArgumentList.Add("--effort");
-            startInfo.ArgumentList.Add(CodexOptionMapper.ToValue(effort));
-        }
-
-        startInfo.ArgumentList.Add("--mode");
-        startInfo.ArgumentList.Add("deep");
         startInfo.ArgumentList.Add("--headless");
         startInfo.ArgumentList.Add("--json");
         startInfo.ArgumentList.Add("--output-dir");

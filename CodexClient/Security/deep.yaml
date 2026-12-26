@@ -1,0 +1,16 @@
+auth: api-key
+scan:
+  mode: deep
+  cyber_access_program: daybreak_blue
+  # Paths are relative to this YAML file. Example: [architecture.md, security.md]
+  knowledge_base: []
+  max_time_minutes: 5760
+  deep:
+    workers: 4
+    subagents_per_worker: 3
+    stop_after_no_new: 4
+    stop_after_consecutive_errors: 3
+    max_discovery_runs: 40
+codex:
+  model: gpt-5.6-sol
+  model_reasoning_effort: xhigh
