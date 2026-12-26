@@ -1,6 +1,7 @@
 using CodexClient.AppServer.Workflows.ConsoleUI;
 using Microsoft.Extensions.Logging;
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Text;
 
 namespace CodexClient.Security;
@@ -12,6 +13,7 @@ public sealed class CodexSecurityRunner
 {
     private static readonly TimeSpan DefaultDryRunTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan DefaultDeepScanTimeout = TimeSpan.FromHours(96);
+    private static readonly TimeSpan StreamDrainTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MemoryMonitorInterval = TimeSpan.FromSeconds(2);
 
@@ -186,11 +188,6 @@ public sealed class CodexSecurityRunner
             outputDirectory,
             dryRun);
 
-        using var process = new Process
-        {
-            StartInfo = startInfo
-        };
-
         using var timeoutSource =
             new CancellationTokenSource(executionTimeout);
 
@@ -228,11 +225,10 @@ public sealed class CodexSecurityRunner
 
         executionToken.ThrowIfCancellationRequested();
 
-        if (!process.Start())
-        {
-            throw new InvalidOperationException(
-                "Unable to start Codex Security CLI.");
-        }
+        using var job = new SecurityProcessJob();
+        using var stdout = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+        using var stderr = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+        using var process = job.Start(startInfo, stdout, stderr);
 
         Task? outputTask = null;
         Task? errorTask = null;
@@ -241,15 +237,13 @@ public sealed class CodexSecurityRunner
 
         try
         {
-            process.StandardInput.Close();
-
             outputTask = WriteStreamToFileAsync(
-                process.StandardOutput.BaseStream,
+                stdout,
                 standardOutputPath,
                 executionToken);
 
             errorTask = WriteStreamToFileAsync(
-                process.StandardError.BaseStream,
+                stderr,
                 standardErrorPath,
                 executionToken,
                 stopwatch);
@@ -279,6 +273,7 @@ public sealed class CodexSecurityRunner
                 exitTask
             };
 
+            Task? drainTask = null;
             while (pendingTasks.Count > 0)
             {
                 var completedTask = await Task.WhenAny(
@@ -287,6 +282,15 @@ public sealed class CodexSecurityRunner
 
                 await completedTask;
 
+                // 關閉子程序持有的寫入端，讓讀取端繼續排空管線內的資料。
+                if (completedTask == drainTask)
+                {
+                    _logger.LogWarning(
+                        "Codex Security streams did not close within {Timeout} after process exit. " +
+                        "Terminating remaining processes. Output may be incomplete.", StreamDrainTimeout);
+                    await job.TerminateAsync(CleanupTimeout);
+                }
+
                 if (completedTask == monitorTask)
                 {
                     throw new InvalidOperationException(
@@ -294,9 +298,17 @@ public sealed class CodexSecurityRunner
                 }
 
                 pendingTasks.Remove(completedTask);
+                if (completedTask == exitTask && pendingTasks.Count > 0)
+                {
+                    drainTask = Task.Delay(StreamDrainTimeout, executionToken);
+                    pendingTasks.Add(drainTask);
+                }
+                if (pendingTasks.Count == 1 && pendingTasks[0] == drainTask)
+                    break;
             }
 
             monitorSource.Cancel();
+            await job.TerminateAsync(CleanupTimeout);
 
             try
             {
@@ -311,13 +323,15 @@ public sealed class CodexSecurityRunner
 
             executionToken.ThrowIfCancellationRequested();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException exception)
         {
             executionSource.Cancel();
             monitorSource.Cancel();
 
             await CleanupProcessAsync(
+                job,
                 process,
+                exception,
                 outputTask,
                 errorTask,
                 exitTask,
@@ -356,7 +370,9 @@ public sealed class CodexSecurityRunner
             monitorSource.Cancel();
 
             await CleanupProcessAsync(
+                job,
                 process,
+                exception,
                 outputTask,
                 errorTask,
                 exitTask,
@@ -422,7 +438,9 @@ public sealed class CodexSecurityRunner
             useAsync: true);
 
         if (elapsed is null)
+        {
             await source.CopyToAsync(destination, StreamBufferSize, cancellationToken);
+        }
         else
             await ShowProgressAsync(source, destination, elapsed, cancellationToken);
 
@@ -551,17 +569,16 @@ public sealed class CodexSecurityRunner
     /// 嘗試終止 Process Tree，並限制資源清理等待時間。
     /// </summary>
     private async Task CleanupProcessAsync(
+        SecurityProcessJob job,
         Process process,
+        Exception originalException,
         params Task?[] pendingTasks)
     {
         var cleanupTask = Task.Run(async () =>
         {
             try
             {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                }
+                await job.TerminateAsync(CleanupTimeout);
             }
             catch (Exception exception)
             {
@@ -576,13 +593,16 @@ public sealed class CodexSecurityRunner
 
             tasks.Add(process.WaitForExitAsync());
 
-            try
+            // 取消的工作不算清理失敗。逐一檢查所有錯誤，避免原始例外掩蓋其他失敗。
+            var completion = Task.WhenAll(tasks);
+            await completion.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (completion.Exception is { } failures)
             {
-                await Task.WhenAll(tasks);
-            }
-            catch (OperationCanceledException)
-            {
-                // 取消後的串流及監控工作可能正常拋出取消例外。
+                foreach (var failure in failures.InnerExceptions)
+                {
+                    if (!ReferenceEquals(failure, originalException))
+                        _logger.LogWarning(failure, "Codex Security process cleanup failed.");
+                }
             }
         });
 
@@ -625,12 +645,7 @@ public sealed class CodexSecurityRunner
     {
         var startInfo = new ProcessStartInfo
         {
-            WorkingDirectory = workspaceRoot,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            RedirectStandardInput = true,
-            CreateNoWindow = true
+            WorkingDirectory = workspaceRoot
         };
 
         startInfo.Environment["OPENAI_API_KEY"] = _apiKey;
