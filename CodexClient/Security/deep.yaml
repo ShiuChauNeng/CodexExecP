@@ -4,6 +4,7 @@ scan:
   cyber_access_program: daybreak_blue
   # Paths are relative to this YAML file. Example: [architecture.md, security.md]
   knowledge_base: []
+  instructions_file: instructions.md
   max_time_minutes: 5760
   deep:
     workers: 4
