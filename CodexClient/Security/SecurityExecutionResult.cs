@@ -21,8 +21,17 @@ public sealed record SecurityExecutionResult(
     public bool IsSuccess => ProcessSucceeded;
 
     /// <summary>
-    /// 定期採樣取得的 Process Tree 記憶體峰值。
+    /// 程序樹的 Working Set 加總峰值，保留原有 PeakMemoryBytes 語意。
     /// </summary>
+    public long PeakWorkingSetBytes => PeakMemoryBytes;
+
+    /// <summary>程序樹的私有提交記憶體加總峰值，與 maxMemoryBytes 使用相同指標。</summary>
+    public long PeakPrivateMemoryBytes { get; init; }
+
+    public double PeakPrivateMemoryMB => PeakPrivateMemoryBytes / 1024d / 1024d;
+
+    public double PeakPrivateMemoryGB => PeakPrivateMemoryMB / 1024d;
+
     public double PeakMemoryMB =>
         PeakMemoryBytes / 1024d / 1024d;
 

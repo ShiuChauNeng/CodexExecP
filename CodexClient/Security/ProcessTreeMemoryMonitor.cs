@@ -14,11 +14,12 @@ internal static class ProcessTreeMemoryMonitor
     private const uint SnapshotProcess = 0x00000002;
     private const int ErrorNoMoreFiles = 18;
 
-    public static long GetWorkingSetBytes(int rootProcessId)
+    public static (long PrivateBytes, long WorkingSetBytes) GetMemoryBytes(int rootProcessId)
     {
         var processIds = GetProcessTreeIds(rootProcessId);
 
-        long totalMemoryBytes = 0;
+        long privateBytes = 0;
+        long workingSetBytes = 0;
 
         foreach (var processId in processIds)
         {
@@ -31,7 +32,8 @@ internal static class ProcessTreeMemoryMonitor
                     continue;
                 }
 
-                totalMemoryBytes += process.WorkingSet64;
+                privateBytes += process.PrivateMemorySize64;
+                workingSetBytes += process.WorkingSet64;
             }
             catch (ArgumentException)
             {
@@ -47,7 +49,7 @@ internal static class ProcessTreeMemoryMonitor
             }
         }
 
-        return totalMemoryBytes;
+        return (privateBytes, workingSetBytes);
     }
 
     private static HashSet<int> GetProcessTreeIds(int rootProcessId)

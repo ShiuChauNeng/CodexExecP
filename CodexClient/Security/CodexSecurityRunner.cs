@@ -203,7 +203,8 @@ public sealed class CodexSecurityRunner
         var executionToken = executionSource.Token;
         var operation = dryRun ? "Dry Run" : "Deep Scan";
 
-        long peakMemoryBytes = 0;
+        long peakWorkingSetBytes = 0;
+        long peakPrivateMemoryBytes = 0;
 
         _logger.LogInformation(
             "Codex Security {Operation} started. " +
@@ -212,7 +213,7 @@ public sealed class CodexSecurityRunner
             "OutputDirectory: {OutputDirectory}, " +
             "LogDirectory: {LogDirectory}, " +
             "Timeout: {Timeout}, " +
-            "MaxMemoryBytes: {MaxMemoryBytes}",
+            "MaxPrivateMemoryBytes: {MaxMemoryBytes}",
             operation,
             workspaceRoot,
             scanDirectory ?? workspaceRoot,
@@ -253,14 +254,15 @@ public sealed class CodexSecurityRunner
             monitorTask = MonitorMemoryAsync(
                 process.Id,
                 maxMemoryBytes,
-                memoryBytes =>
+                (privateBytes, workingSetBytes) =>
                 {
-                    if (memoryBytes > Interlocked.Read(ref peakMemoryBytes))
-                    {
-                        Interlocked.Exchange(
-                            ref peakMemoryBytes,
-                            memoryBytes);
-                    }
+                    peakPrivateMemoryBytes = Math.Max(peakPrivateMemoryBytes, privateBytes);
+                    peakWorkingSetBytes = Math.Max(peakWorkingSetBytes, workingSetBytes);
+                    _logger.LogDebug(
+                        "Codex Security memory usage: PrivateMemoryBytes={PrivateMemoryBytes}, " +
+                        "WorkingSetBytes={WorkingSetBytes}, PeakPrivateMemoryBytes={PeakPrivateMemoryBytes}, " +
+                        "PeakWorkingSetBytes={PeakWorkingSetBytes}",
+                        privateBytes, workingSetBytes, peakPrivateMemoryBytes, peakWorkingSetBytes);
                 },
                 monitorSource.Token);
 
@@ -395,20 +397,20 @@ public sealed class CodexSecurityRunner
             _logger.LogInformation(
                 "Codex Security {Operation} completed. " +
                 "Duration: {Duration}, " +
-                "PeakMemoryBytes: {PeakMemoryBytes}",
+                "PeakWorkingSetBytes: {PeakWorkingSetBytes}, PeakPrivateMemoryBytes: {PeakPrivateMemoryBytes}",
                 operation,
                 stopwatch.Elapsed,
-                peakMemoryBytes);
+                peakWorkingSetBytes, peakPrivateMemoryBytes);
         }
         else
         {
             _logger.LogError(
                 "Codex Security {Operation} failed. " +
                 "ExitCode: {ExitCode}, " +
-                "PeakMemoryBytes: {PeakMemoryBytes}",
+                "PeakWorkingSetBytes: {PeakWorkingSetBytes}, PeakPrivateMemoryBytes: {PeakPrivateMemoryBytes}",
                 operation,
                 exitCode,
-                peakMemoryBytes);
+                peakWorkingSetBytes, peakPrivateMemoryBytes);
         }
 
         return new SecurityExecutionResult(
@@ -417,7 +419,10 @@ public sealed class CodexSecurityRunner
             standardErrorPath,
             stopwatch.Elapsed,
             outputDirectory,
-            peakMemoryBytes);
+            peakWorkingSetBytes)
+        {
+            PeakPrivateMemoryBytes = peakPrivateMemoryBytes
+        };
     }
 
     /// <summary>
@@ -534,28 +539,21 @@ public sealed class CodexSecurityRunner
     private async Task MonitorMemoryAsync(
         int rootProcessId,
         long? maxMemoryBytes,
-        Action<long> onMemorySampled,
+        Action<long, long> onMemorySampled,
         CancellationToken cancellationToken)
     {
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var memoryBytes =
-                ProcessTreeMemoryMonitor.GetWorkingSetBytes(
-                    rootProcessId);
-
-            onMemorySampled(memoryBytes);
-
-            _logger.LogDebug(
-                "Codex Security memory usage: {MemoryMB:F2} MB",
-                memoryBytes / 1024d / 1024d);
+            var (privateBytes, workingSetBytes) = ProcessTreeMemoryMonitor.GetMemoryBytes(rootProcessId);
+            onMemorySampled(privateBytes, workingSetBytes);
 
             if (maxMemoryBytes.HasValue &&
-                memoryBytes > maxMemoryBytes.Value)
+                privateBytes > maxMemoryBytes.Value)
             {
                 throw new SecurityMemoryLimitExceededException(
-                    memoryBytes,
+                    privateBytes,
                     maxMemoryBytes.Value);
             }
 

@@ -2,7 +2,7 @@
 namespace CodexClient.Security;
 
 /// <summary>
-/// Codex Security Process Tree 超過設定的記憶體門檻。
+/// Codex Security 程序樹的私有提交記憶體超過設定門檻。
 /// </summary>
 public sealed class SecurityMemoryLimitExceededException : Exception
 {
@@ -14,9 +14,9 @@ public sealed class SecurityMemoryLimitExceededException : Exception
         long currentMemoryBytes,
         long maxMemoryBytes)
         : base(
-            $"Codex Security memory limit exceeded. " +
-            $"Current: {currentMemoryBytes / 1024d / 1024d:F2} MB, " +
-            $"Limit: {maxMemoryBytes / 1024d / 1024d:F2} MB.")
+            $"Codex Security private memory limit exceeded. " +
+            $"Current: {currentMemoryBytes / 1024d / 1024d:F2} MiB, " +
+            $"Limit: {maxMemoryBytes / 1024d / 1024d:F2} MiB.")
     {
         CurrentMemoryBytes = currentMemoryBytes;
         MaxMemoryBytes = maxMemoryBytes;
