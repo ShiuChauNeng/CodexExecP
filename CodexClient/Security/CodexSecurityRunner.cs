@@ -1,8 +1,10 @@
 using CodexClient.AppServer.Workflows.ConsoleUI;
-using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.Extensions.Logging;
 
 namespace CodexClient.Security;
 
@@ -238,6 +240,43 @@ public sealed class CodexSecurityRunner
         Task? exitTask = null;
         Task? monitorTask = null;
 
+        // stderr 只有一個讀取端。只將進度訊號交給定時檢查，不累積訊息。
+        var phases = new HashSet<string>();
+        long completedReviews = 0;
+        long outputTokens = 0;
+        int progressChanged = 0;
+        int reviewWorking = 0;
+
+        void ObserveStatus(string message)
+        {
+            if (!message.Contains("Running scan:", StringComparison.Ordinal))
+                return;
+
+            var phase = Regex.Match(message, @"Running scan:\s*(\w+)");
+            if (phase.Success && phases.Add(phase.Groups[1].Value))
+                Interlocked.Exchange(ref progressChanged, 1);
+
+            var reviews = Regex.Match(message, @"Reviews:\s*(\d+) completed,\s*(\d+) active");
+            if (!reviews.Success)
+                return;
+
+            if (long.TryParse(reviews.Groups[1].Value, out var completed) && completed > completedReviews)
+            {
+                completedReviews = completed;
+                Interlocked.Exchange(ref progressChanged, 1);
+            }
+
+            // 同一輪仍在產生模型輸出時，暫緩終止，但不重設實質進度警告。
+            var tokens = Regex.Match(message, @"Tokens:[^|]*?\b([\d,]+) output\b");
+            if (tokens.Success && long.TryParse(tokens.Groups[1].Value.Replace(",", ""), out var count)
+                && count > outputTokens)
+            {
+                outputTokens = count;
+                if (int.TryParse(reviews.Groups[2].Value, out var active) && active > 0)
+                    Interlocked.Exchange(ref reviewWorking, 1);
+            }
+        }
+
         try
         {
             outputTask = WriteStreamToFileAsync(
@@ -249,7 +288,8 @@ public sealed class CodexSecurityRunner
                 stderr,
                 standardErrorPath,
                 executionToken,
-                stopwatch);
+                stopwatch,
+                dryRun ? null : ObserveStatus);
 
             exitTask = process.WaitForExitAsync(executionToken);
 
@@ -304,9 +344,12 @@ public sealed class CodexSecurityRunner
 };
 
             var lastActivity = stopwatch.Elapsed;
+            var lastProgress = lastActivity;
+            var lastReviewWork = lastActivity;
             var lastWarning = TimeSpan.Zero;
 
             var fileStates = new Dictionary<string, (long Length, DateTime Modified)>();
+            var artifactStates = new Dictionary<string, string>();
 
             Task progressTask = Task.Delay(
                 ProgressCheckInterval,
@@ -372,6 +415,7 @@ public sealed class CodexSecurityRunner
                         executionToken);
 
                     bool hasActivity = false;
+                    bool hasProgress = false;
 
                     foreach (var path in monitoredFiles)
                     {
@@ -389,8 +433,23 @@ public sealed class CodexSecurityRunner
                             if (!fileStates.TryGetValue(path, out var previousState)
                                 || previousState != currentState)
                             {
-                                fileStates[path] = currentState;
                                 hasActivity = true;
+                                if (!dryRun && path != standardOutputPath && path != standardErrorPath
+                                    && currentState.Length > 0)
+                                {
+                                    var state = path == manifestPath
+                                        ? ReadScanStatus(path)
+                                        : await GetArtifactHashAsync(path, executionToken);
+                                    if (state is null)
+                                        continue;
+
+                                    if (!artifactStates.TryGetValue(path, out var previous) || previous != state)
+                                    {
+                                        artifactStates[path] = state;
+                                        hasProgress = true;
+                                    }
+                                }
+                                fileStates[path] = currentState;
                             }
                         }
                         catch (IOException)
@@ -403,26 +462,36 @@ public sealed class CodexSecurityRunner
                         }
                     }
 
+                    var now = stopwatch.Elapsed;
                     if (hasActivity)
+                        lastActivity = now;
+
+                    if (Interlocked.Exchange(ref reviewWorking, 0) != 0)
+                        lastReviewWork = now;
+
+                    if (Interlocked.Exchange(ref progressChanged, 0) != 0 || hasProgress)
                     {
-                        lastActivity = stopwatch.Elapsed;
+                        lastProgress = now;
                         lastWarning = TimeSpan.Zero;
                     }
 
-                    var idleTime = stopwatch.Elapsed - lastActivity;
+                    var idleTime = now - lastProgress;
+                    if (dryRun || process.HasExited || idleTime < NoProgressWarning)
+                        continue;
 
                     bool reportExists = File.Exists(reportPath);
                     bool manifestCompleted = IsScanCompleted(manifestPath);
+                    bool recentReviewWork = now - lastReviewWork < NoProgressWarning;
 
-                    if (idleTime >= NoProgressWarning &&
-                        (lastWarning == TimeSpan.Zero ||
-                         stopwatch.Elapsed - lastWarning >= NoProgressWarning))
+                    if (lastWarning == TimeSpan.Zero || now - lastWarning >= NoProgressWarning)
                     {
                         lastWarning = stopwatch.Elapsed;
 
                         _logger.LogWarning(
                             """
-                Codex Security 長時間沒有檔案更新
+                Codex Security 長時間未偵測到掃描進度
+                距上次檔案活動：{ActivityIdleTime}
+                近期有進行中的 Review 產生新輸出：{RecentReviewWork}
                 PID：{ProcessId}
                 程序已結束：{HasExited}
                 累計時間：{Elapsed}
@@ -433,6 +502,8 @@ public sealed class CodexSecurityRunner
                 Stderr 狀態：{ErrorStatus}
                 ExitTask 狀態：{ExitStatus}
                 """,
+                            now - lastActivity,
+                            recentReviewWork,
                             process.Id,
                             process.HasExited,
                             stopwatch.Elapsed,
@@ -450,13 +521,11 @@ public sealed class CodexSecurityRunner
                         }
                     }
 
-                    if (!dryRun &&
-                        !process.HasExited &&
-                        idleTime >= NoProgressTimeout)
+                    if (idleTime >= NoProgressTimeout && !recentReviewWork && !process.HasExited)
                     {
                         throw new TimeoutException(
                             $"CLI 已連續 {idleTime.TotalMinutes:F0} 分鐘" +
-                            $"沒有輸出或產物更新。" +
+                            $"未偵測到掃描進度，距上次檔案活動 {now - lastActivity}。" +
                             $" ManifestCompleted={manifestCompleted}," +
                             $" ReportExists={reportExists}。" +
                             $" 將終止執行並保留現有檔案。");
@@ -666,7 +735,8 @@ public sealed class CodexSecurityRunner
         Stream source,
         string filePath,
         CancellationToken cancellationToken,
-        Stopwatch? elapsed = null)
+        Stopwatch? elapsed = null,
+        Action<string>? observeStatus = null)
     {
         await using var destination = new FileStream(
             filePath,
@@ -681,7 +751,7 @@ public sealed class CodexSecurityRunner
             await source.CopyToAsync(destination, StreamBufferSize, cancellationToken);
         }
         else
-            await ShowProgressAsync(source, destination, elapsed, cancellationToken);
+            await ShowProgressAsync(source, destination, elapsed, cancellationToken, observeStatus);
 
         await destination.FlushAsync(cancellationToken);
     }
@@ -690,7 +760,8 @@ public sealed class CodexSecurityRunner
         Stream source,
         Stream destination,
         Stopwatch elapsed,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<string>? observeStatus)
     {
         var key = new object();
         var stepStart = TimeSpan.Zero;
@@ -706,6 +777,7 @@ public sealed class CodexSecurityRunner
             if (string.IsNullOrWhiteSpace(message))
                 return;
 
+            observeStatus?.Invoke(message);
             ConsoleWorkflowOutput.WriteLine(message);
             stepStart = elapsed.Elapsed;
         }
@@ -934,10 +1006,20 @@ public sealed class CodexSecurityRunner
     }
 
 
-    private static bool IsScanCompleted(string manifestPath)
+    private static async Task<string> GetArtifactHashAsync(string path, CancellationToken token)
+    {
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete, StreamBufferSize, useAsync: true);
+        return Convert.ToHexString(await SHA256.HashDataAsync(stream, token));
+    }
+
+    private static bool IsScanCompleted(string manifestPath) =>
+        string.Equals(ReadScanStatus(manifestPath), "completed", StringComparison.OrdinalIgnoreCase);
+
+    private static string? ReadScanStatus(string manifestPath)
     {
         if (!File.Exists(manifestPath))
-            return false;
+            return null;
 
         try
         {
@@ -952,28 +1034,27 @@ public sealed class CodexSecurityRunner
 
             var root = document.RootElement;
 
-            return root.TryGetProperty("scan", out var scan)
+            return root.ValueKind == System.Text.Json.JsonValueKind.Object
+                && root.TryGetProperty("scan", out var scan)
                 && scan.ValueKind ==
                     System.Text.Json.JsonValueKind.Object
                 && scan.TryGetProperty("status", out var status)
                 && status.ValueKind ==
                     System.Text.Json.JsonValueKind.String
-                && string.Equals(
-                    status.GetString(),
-                    "completed",
-                    StringComparison.OrdinalIgnoreCase);
+                ? status.GetString()
+                : null;
         }
         catch (System.Text.Json.JsonException)
         {
-            return false;
+            return null;
         }
         catch (IOException)
         {
-            return false;
+            return null;
         }
         catch (UnauthorizedAccessException)
         {
-            return false;
+            return null;
         }
     }
 }
