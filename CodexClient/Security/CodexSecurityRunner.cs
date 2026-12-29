@@ -13,10 +13,12 @@ public sealed class CodexSecurityRunner
 {
     private static readonly TimeSpan DefaultDryRunTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan DefaultDeepScanTimeout = TimeSpan.FromHours(96);
-    private static readonly TimeSpan StreamDrainTimeout = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan StreamDrainTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan MemoryMonitorInterval = TimeSpan.FromSeconds(2);
-
+    private static readonly TimeSpan ProgressCheckInterval = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan NoProgressWarning = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan NoProgressTimeout = TimeSpan.FromMinutes(60);
     private const int StreamBufferSize = 8192;
 
     private readonly ILogger _logger;
@@ -269,44 +271,227 @@ public sealed class CodexSecurityRunner
             // 任一工作失敗時立即進入清理流程，
             // 不必等待其他工作全部結束。
             var pendingTasks = new List<Task>
+{
+    outputTask,
+    errorTask,
+    exitTask
+};
+
+            var manifestPath = Path.Combine(
+                outputDirectory,
+                "scan-manifest.json");
+
+            var findingsPath = Path.Combine(
+                outputDirectory,
+                "findings.json");
+
+            var reportPath = Path.Combine(
+                outputDirectory,
+                "report.md");
+
+            var checkpointPath = Path.Combine(
+                outputDirectory,
+                "checkpoint-head.json");
+
+            var monitoredFiles = new[]
             {
-                outputTask,
-                errorTask,
-                exitTask
-            };
+    standardOutputPath,
+    standardErrorPath,
+    manifestPath,
+    findingsPath,
+    reportPath,
+    checkpointPath
+};
+
+            var lastActivity = stopwatch.Elapsed;
+            var lastWarning = TimeSpan.Zero;
+
+            var fileStates = new Dictionary<string, (long Length, DateTime Modified)>();
+
+            Task progressTask = Task.Delay(
+                ProgressCheckInterval,
+                executionToken);
 
             Task? drainTask = null;
+
             while (pendingTasks.Count > 0)
             {
-                var completedTask = await Task.WhenAny(
-                        pendingTasks.Append(monitorTask))
+                var waitingTasks = new List<Task>(pendingTasks)
+    {
+        monitorTask,
+        progressTask
+    };
+
+                if (drainTask is not null)
+                    waitingTasks.Add(drainTask);
+
+                var completedTask = await Task.WhenAny(waitingTasks)
                     .WaitAsync(executionToken);
 
-                await completedTask;
+                executionToken.ThrowIfCancellationRequested();
 
-                // 關閉子程序持有的寫入端，讓讀取端繼續排空管線內的資料。
+                // 記憶體監控異常。
+                if (completedTask == monitorTask)
+                {
+                    await monitorTask;
+
+                    throw new InvalidOperationException(
+                        "記憶體監控程序非預期停止。");
+                }
+
+                // CLI 已結束，但 stdout 或 stderr 尚未關閉。
                 if (completedTask == drainTask)
                 {
                     _logger.LogWarning(
-                        "Codex Security streams did not close within {Timeout} after process exit. " +
-                        "Terminating remaining processes. Output may be incomplete.", StreamDrainTimeout);
+                        "CLI 已結束，但輸出管線超過 {Timeout} 尚未關閉。",
+                        StreamDrainTimeout);
+
                     await job.TerminateAsync(CleanupTimeout);
+
+                    try
+                    {
+                        await Task.WhenAll(pendingTasks)
+                            .WaitAsync(CleanupTimeout, executionToken);
+                    }
+                    catch (TimeoutException)
+                    {
+                        throw new TimeoutException(
+                            "CLI 已結束，但輸出管線無法正常關閉。");
+                    }
+
+                    break;
                 }
 
-                if (completedTask == monitorTask)
+                // 定期檢查執行狀態。
+                if (completedTask == progressTask)
                 {
-                    throw new InvalidOperationException(
-                        "Memory monitor stopped unexpectedly.");
+                    await progressTask;
+
+                    progressTask = Task.Delay(
+                        ProgressCheckInterval,
+                        executionToken);
+
+                    bool hasActivity = false;
+
+                    foreach (var path in monitoredFiles)
+                    {
+                        try
+                        {
+                            var file = new FileInfo(path);
+
+                            if (!file.Exists)
+                                continue;
+
+                            var currentState = (
+                                Length: file.Length,
+                                Modified: file.LastWriteTimeUtc);
+
+                            if (!fileStates.TryGetValue(path, out var previousState)
+                                || previousState != currentState)
+                            {
+                                fileStates[path] = currentState;
+                                hasActivity = true;
+                            }
+                        }
+                        catch (IOException)
+                        {
+                            // 檔案可能正被 CLI 寫入，下次再檢查。
+                        }
+                        catch (UnauthorizedAccessException)
+                        {
+                            // 保留執行流程。
+                        }
+                    }
+
+                    if (hasActivity)
+                    {
+                        lastActivity = stopwatch.Elapsed;
+                        lastWarning = TimeSpan.Zero;
+                    }
+
+                    var idleTime = stopwatch.Elapsed - lastActivity;
+
+                    bool reportExists = File.Exists(reportPath);
+                    bool manifestCompleted = IsScanCompleted(manifestPath);
+
+                    if (idleTime >= NoProgressWarning &&
+                        (lastWarning == TimeSpan.Zero ||
+                         stopwatch.Elapsed - lastWarning >= NoProgressWarning))
+                    {
+                        lastWarning = stopwatch.Elapsed;
+
+                        _logger.LogWarning(
+                            """
+                Codex Security 長時間沒有檔案更新
+                PID：{ProcessId}
+                程序已結束：{HasExited}
+                累計時間：{Elapsed}
+                無進度時間：{IdleTime}
+                Manifest 完成：{ManifestCompleted}
+                Report 已產生：{ReportExists}
+                Stdout 狀態：{OutputStatus}
+                Stderr 狀態：{ErrorStatus}
+                ExitTask 狀態：{ExitStatus}
+                """,
+                            process.Id,
+                            process.HasExited,
+                            stopwatch.Elapsed,
+                            idleTime,
+                            manifestCompleted,
+                            reportExists,
+                            outputTask.Status,
+                            errorTask.Status,
+                            exitTask.Status);
+
+                        if (manifestCompleted && !reportExists)
+                        {
+                            _logger.LogWarning(
+                                "掃描清單已標示完成，但尚未產生 report.md，等待 CLI 收尾。");
+                        }
+                    }
+
+                    if (!dryRun &&
+                        !process.HasExited &&
+                        idleTime >= NoProgressTimeout)
+                    {
+                        throw new TimeoutException(
+                            $"CLI 已連續 {idleTime.TotalMinutes:F0} 分鐘" +
+                            $"沒有輸出或產物更新。" +
+                            $" ManifestCompleted={manifestCompleted}," +
+                            $" ReportExists={reportExists}。" +
+                            $" 將終止執行並保留現有檔案。");
+                    }
+
+                    continue;
                 }
+
+                // 傳遞 stdout、stderr 或程序等待發生的例外。
+                await completedTask;
 
                 pendingTasks.Remove(completedTask);
-                if (completedTask == exitTask && pendingTasks.Count > 0)
+
+                if (completedTask == exitTask)
                 {
-                    drainTask = Task.Delay(StreamDrainTimeout, executionToken);
-                    pendingTasks.Add(drainTask);
+                    _logger.LogInformation(
+                        "CLI 主程序已結束。ExitCode={ExitCode}，Elapsed={Elapsed}",
+                        process.ExitCode,
+                        stopwatch.Elapsed);
+
+                    if (pendingTasks.Count > 0)
+                    {
+                        drainTask = Task.Delay(
+                            StreamDrainTimeout,
+                            executionToken);
+                    }
                 }
-                if (pendingTasks.Count == 1 && pendingTasks[0] == drainTask)
-                    break;
+                else if (completedTask == outputTask)
+                {
+                    _logger.LogInformation("Stdout 管線已關閉。");
+                }
+                else if (completedTask == errorTask)
+                {
+                    _logger.LogInformation("Stderr 管線已關閉。");
+                }
             }
 
             monitorSource.Cancel();
@@ -391,6 +576,55 @@ public sealed class CodexSecurityRunner
         stopwatch.Stop();
 
         var exitCode = process.ExitCode;
+
+        if (!dryRun && exitCode == 0)
+        {
+            var finalManifestPath = Path.Combine(
+                outputDirectory,
+                "scan-manifest.json");
+
+            var finalFindingsPath = Path.Combine(
+                outputDirectory,
+                "findings.json");
+
+            var finalReportPath = Path.Combine(
+                outputDirectory,
+                "report.md");
+
+            var errors = new List<string>();
+
+            if (!IsScanCompleted(finalManifestPath))
+            {
+                errors.Add(
+                    "scan-manifest.json 未完成或無法解析");
+            }
+
+            if (!File.Exists(finalFindingsPath) ||
+                new FileInfo(finalFindingsPath).Length == 0)
+            {
+                errors.Add(
+                    "findings.json 不存在或內容為空");
+            }
+
+            if (!File.Exists(finalReportPath) ||
+                new FileInfo(finalReportPath).Length == 0)
+            {
+                errors.Add(
+                    "report.md 不存在或內容為空");
+            }
+
+            if (errors.Count > 0)
+            {
+                throw new InvalidOperationException(
+                    "CLI 已結束，但掃描產物不完整：" +
+                    Environment.NewLine +
+                    string.Join(Environment.NewLine, errors));
+            }
+
+            _logger.LogInformation(
+                "掃描產物檢查完成。Report={ReportPath}",
+                finalReportPath);
+        }
 
         if (exitCode == 0)
         {
@@ -504,7 +738,13 @@ public sealed class CodexSecurityRunner
                 // 原樣保存 stderr，只在顯示時解碼，避免截斷跨區塊的中文字。
                 int count = await read;
                 if (count > 0)
-                    await destination.WriteAsync(buffer.AsMemory(0, count), cancellationToken);
+                {
+                    await destination.WriteAsync(
+                        buffer.AsMemory(0, count),
+                        cancellationToken);
+
+                    await destination.FlushAsync(cancellationToken);
+                }
 
                 int length = decoder.GetChars(buffer, 0, count, chars, 0, flush: count == 0);
                 for (int i = 0; i < length; i++)
@@ -691,5 +931,49 @@ public sealed class CodexSecurityRunner
         }
 
         return startInfo;
+    }
+
+
+    private static bool IsScanCompleted(string manifestPath)
+    {
+        if (!File.Exists(manifestPath))
+            return false;
+
+        try
+        {
+            using var stream = new FileStream(
+                manifestPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+
+            using var document =
+                System.Text.Json.JsonDocument.Parse(stream);
+
+            var root = document.RootElement;
+
+            return root.TryGetProperty("scan", out var scan)
+                && scan.ValueKind ==
+                    System.Text.Json.JsonValueKind.Object
+                && scan.TryGetProperty("status", out var status)
+                && status.ValueKind ==
+                    System.Text.Json.JsonValueKind.String
+                && string.Equals(
+                    status.GetString(),
+                    "completed",
+                    StringComparison.OrdinalIgnoreCase);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 }
